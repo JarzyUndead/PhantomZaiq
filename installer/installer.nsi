@@ -97,10 +97,27 @@ FunctionEnd
 Section "PhantomZaiq" SecMain
   SectionIn RO
 
-  ; Закрываем запущенные процессы, чтобы обновить файлы.
+  ; Закрываем приложение, движок и TgWsProxy, затем останавливаем драйвер WinDivert,
+  ; чтобы файлы WinDivert64.sys / WinDivert.dll не были заняты при обновлении.
   nsExec::ExecToLog 'taskkill /IM PhantomZaiq.exe /F /T'
+  nsExec::ExecToLog 'taskkill /IM zaiq-engine.exe /F /T'
   nsExec::ExecToLog 'taskkill /IM TgWsProxy.exe /F /T'
-  Sleep 500
+  nsExec::ExecToLog 'sc stop WinDivert'
+  nsExec::ExecToLog 'sc stop WinDivert1.4'
+  nsExec::ExecToLog 'sc stop WinDivert2'
+  Sleep 1500
+
+  ; Если файл драйвера всё ещё используется (например, зависший процесс),
+  ; переименовываем его, а старую копию удаляем после перезагрузки.
+  ClearErrors
+  Rename "$INSTDIR\resources\runtime\bin\WinDivert64.sys" "$INSTDIR\resources\runtime\bin\WinDivert64.sys.old"
+  Delete /REBOOTOK "$INSTDIR\resources\runtime\bin\WinDivert64.sys.old"
+  ClearErrors
+  Rename "$INSTDIR\resources\runtime\bin\WinDivert.dll" "$INSTDIR\resources\runtime\bin\WinDivert.dll.old"
+  Delete /REBOOTOK "$INSTDIR\resources\runtime\bin\WinDivert.dll.old"
+  ClearErrors
+  Rename "$INSTDIR\resources\runtime\bin\WinDivert32.sys" "$INSTDIR\resources\runtime\bin\WinDivert32.sys.old"
+  Delete /REBOOTOK "$INSTDIR\resources\runtime\bin\WinDivert32.sys.old"
 
   SetOutPath "$INSTDIR"
   File /r "stage\app\*"
@@ -144,8 +161,10 @@ SectionEnd
 
 Section "Uninstall"
   nsExec::ExecToLog 'taskkill /IM PhantomZaiq.exe /F /T'
+  nsExec::ExecToLog 'taskkill /IM zaiq-engine.exe /F /T'
   nsExec::ExecToLog 'taskkill /IM TgWsProxy.exe /F /T'
-  Sleep 500
+  nsExec::ExecToLog 'sc stop WinDivert'
+  Sleep 1000
 
   Delete "$DESKTOP\PhantomZaiq.lnk"
   Delete "$SMPROGRAMS\PhantomZaiq\PhantomZaiq.lnk"

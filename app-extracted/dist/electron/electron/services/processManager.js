@@ -226,8 +226,20 @@ class ProcessManager {
             this.child = null;
         this.startedAt = null;
         this.lastError = null;
+        await this.stopWinDivertService();
         this.setState("stopped");
         return this.snapshot();
+    }
+    /** Останавливает службу драйвера WinDivert, чтобы файлы драйвера не оставались занятыми. */
+    async stopWinDivertService() {
+        if (process.platform !== "win32")
+            return;
+        try {
+            await execFileAsync("sc", ["stop", "WinDivert"], { windowsHide: true, timeout: 4000 });
+        }
+        catch {
+            // служба уже остановлена или не зарегистрирована
+        }
     }
     /**
      * Аварийная очистка: останавливает процесс сетевого движка
