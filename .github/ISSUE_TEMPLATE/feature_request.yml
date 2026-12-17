@@ -1,0 +1,33 @@
+name: Feature request
+description: Предложить новую функцию или улучшение
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Какую задачу нужно решить?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Предлагаемое решение
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Альтернативы
+  - type: dropdown
+    id: area
+    attributes:
+      label: Область
+      options:
+        - "Авто-обход сайтов"
+        - "Игры / анти-читы"
+        - "Telegram-прокси (TgWsProxy)"
+        - "Роутер / SSH"
+        - "Интерфейс"
+        - "Установщик"
+        - "Другое"

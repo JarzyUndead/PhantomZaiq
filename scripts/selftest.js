@@ -160,7 +160,7 @@ assert(fs.readFileSync(autoPath, "utf8").includes("blocked.example"), "ensureUse
     healthCheck: hc,
     onLog: (level, msg) => logs.push(`${level}: ${msg}`),
     onProfileSelected: async (id) => { selected = id; },
-    options: { startDelayMs: 5, settleMs: 5, probeTimeoutMs: 5, pollIntervalMs: 5 },
+    options: { startDelayMs: 5, settleMs: 5, probeTimeoutMs: 5, pollIntervalMs: 5, deferWhileGaming: false },
   });
   await bypass.tick(); // baseline
   fs.appendFileSync(autoPath, "blocked.example\n", "utf8");
@@ -330,12 +330,18 @@ assert(fs.readFileSync(autoPath, "utf8").includes("blocked.example"), "ensureUse
   assert.strictEqual(sshState, true);
   const rt2 = await realRouter.toggle();
   assert.strictEqual(rt2.bypassEnabled, false);
+  assert(realRouter.getConfig().hostKey.length > 0, "SSH host key (TOFU) должен сохраниться после первого подключения");
+  await realRouter.configure({ clearPassword: true, clearHostKey: true });
+  assert.strictEqual(realRouter.getConfig().password, "");
+  assert.strictEqual(realRouter.getConfig().hostKey, "");
+  assert.strictEqual(realRouter.getPublicConfig().hasPassword, false);
+  assert.strictEqual(realRouter.getPublicConfig().hasHostKey, false);
   await new Promise((resolve) => sshServer.close(resolve));
 
-  // 8b. Определение роутера: TP-Link без SSH и с SSH
+  // 8b. Определение роутера: TP-Link без SSH и с SSH, а также другие вендоры
   const http = require("node:http");
   const net = require("node:net");
-  const fakeRouterPage = `<html><head><title>TP-Link</title></head><body><script>var modelName="Archer C5";</script>TP-Link Corporation Limited</body></html>`;
+  let fakeRouterPage = `<html><head><title>TP-Link</title></head><body><script>var modelName="Archer C5";</script>TP-Link Corporation Limited</body></html>`;
   const webServer = http.createServer((_req, res) => {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     res.end(fakeRouterPage);
@@ -360,6 +366,22 @@ assert(fs.readFileSync(autoPath, "utf8").includes("blocked.example"), "ensureUse
   assert.strictEqual(detectWithSsh.capability, "ssh");
   assert(detectWithSsh.sshBanner.includes("dropbear"));
   await new Promise((resolve) => bannerServer.close(resolve));
+  const fingerprintCases = [
+    { html: "<html><head><title>Keenetic</title></head><body>Keenetic Giga KN-1010 NDMS</body></html>", vendor: "Keenetic" },
+    { html: "<html><head><title>OpenWrt</title></head><body>LuCI - OpenWrt</body></html>", vendor: "OpenWrt", model: "OpenWrt" },
+    { html: "<html><head><title>ASUS</title></head><body>ASUSWRT router</body></html>", vendor: "ASUS" },
+    { html: "<html><head><title>MikroTik</title></head><body>RouterOS WebFig</body></html>", vendor: "MikroTik", model: "RouterOS" },
+    { html: "<html><head><title>D-Link</title></head><body>D-Link router</body></html>", vendor: "D-Link" },
+  ];
+  for (const item of fingerprintCases) {
+    fakeRouterPage = item.html;
+    const detected = await realRouter.detectRouter({ host: "127.0.0.1", httpPort: webPort, port: 1 });
+    assert.strictEqual(detected.vendor, item.vendor, `fingerprint ${item.vendor}`);
+    if (item.model)
+      assert.strictEqual(detected.model, item.model, `model ${item.vendor}`);
+    assert.strictEqual(detected.supported, false);
+    assert.strictEqual(detected.capability, "web-only");
+  }
   await new Promise((resolve) => webServer.close(resolve));
 
   // 8c. Встроенный Telegram-прокси (TgWsProxy): настройки, ссылка, файлы
@@ -383,6 +405,10 @@ assert(fs.readFileSync(autoPath, "utf8").includes("blocked.example"), "ensureUse
   const tgStatus = await tg.getStatus();
   assert(tgStatus.link.startsWith("tg://proxy?"));
   assert.strictEqual(tgStatus.exePresent, false);
+  const tgPublic = await tg.getPublicSettings();
+  assert.strictEqual(tgPublic.enabled, true);
+  assert.strictEqual(tgPublic.port, 1443);
+  assert.strictEqual(tgPublic.link, tgLink);
   assert(fs.existsSync(path.join(resources, "tgws", "TgWsProxy.exe")), "в resources/tgws нет TgWsProxy.exe");
   assert(fs.existsSync(path.join(resources, "tgws", "LICENSE.txt")), "нет лицензии TgWsProxy");
 
@@ -399,14 +425,18 @@ assert(fs.readFileSync(autoPath, "utf8").includes("blocked.example"), "ensureUse
   assert(mainSrc.includes("routerDetect"));
   assert(mainSrc.includes("TgWsProxyManager"));
   assert(mainSrc.includes("tgwsLink"));
+  assert(mainSrc.includes("tgwsConfigSave"));
   assert(channelsSrc.includes("routerToggle"));
   assert(channelsSrc.includes("routerDetect"));
   assert(channelsSrc.includes("tgwsToggle"));
+  assert(channelsSrc.includes("tgwsConfigSave"));
+  assert(channelsSrc.includes("tgwsCopyLink"));
 
   // 10. Ребрендинг PhantomZaiq
   const pkg = JSON.parse(fs.readFileSync(path.join(FORK, "app-extracted", "package.json"), "utf8"));
   assert.strictEqual(pkg.name, "phantomzaiq");
   assert.strictEqual(pkg.productName, "PhantomZaiq");
+  assert.strictEqual(pkg.version, "1.0.0");
   assert.strictEqual(pkg.forkAuthor, "JarzyUndead");
   assert.strictEqual(pkg.forkAuthorGithub, "https://github.com/JarzyUndead");
   assert.strictEqual(pkg.originalAuthor, "Andrey Morozov (andmz)");

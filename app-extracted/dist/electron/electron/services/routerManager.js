@@ -165,7 +165,46 @@ const DEFAULT_ROUTER_CONFIG = {
     enableCommand: "/usr/local/bin/zaiq-router enable",
     disableCommand: "/usr/local/bin/zaiq-router disable",
     statusCommand: "/usr/local/bin/zaiq-router status",
+    hostKey: "",
 };
+const MAC_OUI_VENDORS = {
+    "50:C7:BF": "TP-Link", "98:DA:C4": "TP-Link", "14:CC:20": "TP-Link", "60:32:B1": "TP-Link",
+    "A4:2B:B0": "TP-Link", "74:DA:88": "TP-Link", "1C:61:B4": "TP-Link", "34:60:F9": "TP-Link",
+    "AC:84:C6": "TP-Link", "B4:4C:3B": "TP-Link", "18:A6:AC": "TP-Link", "28:2C:B2": "TP-Link",
+    "30:DE:4B": "TP-Link", "3C:46:D8": "TP-Link", "5C:63:BF": "TP-Link", "64:56:01": "TP-Link",
+    "68:FF:7B": "TP-Link", "70:4F:57": "TP-Link", "90:F6:52": "TP-Link", "C0:25:E9": "TP-Link",
+    "C4:E9:84": "TP-Link", "E8:48:B8": "TP-Link", "EC:08:6B": "TP-Link", "F4:F2:6D": "TP-Link",
+    "F8:D1:11": "TP-Link", "9C:53:22": "TP-Link", "BC:46:99": "TP-Link", "D8:0D:17": "TP-Link",
+    "2C:56:DC": "ASUS", "AC:9E:17": "ASUS", "04:D4:C4": "ASUS", "08:60:6E": "ASUS",
+    "1C:87:2C": "ASUS", "38:2C:4A": "ASUS", "50:46:5D": "ASUS", "60:A4:4C": "ASUS",
+    "74:D0:2B": "ASUS", "B0:6E:BF": "ASUS", "D8:50:E6": "ASUS", "E0:3F:49": "ASUS",
+    "F8:32:E4": "ASUS", "38:D5:47": "ASUS", "88:D7:F6": "ASUS", "04:92:26": "ASUS", "9C:5C:8E": "ASUS",
+    "5C:F4:AB": "Zyxel/Keenetic", "4C:9E:FF": "Zyxel/Keenetic", "40:4A:03": "Zyxel/Keenetic",
+    "90:EF:68": "Zyxel/Keenetic", "B0:B2:DC": "Zyxel/Keenetic", "50:FF:20": "Zyxel/Keenetic",
+    "00:1E:58": "D-Link", "14:D6:4D": "D-Link", "1C:7E:E5": "D-Link", "28:10:7B": "D-Link",
+    "34:08:04": "D-Link", "5C:D9:98": "D-Link", "78:54:2E": "D-Link", "84:C9:B2": "D-Link",
+    "B8:A3:86": "D-Link", "C8:BE:19": "D-Link", "F0:7D:68": "D-Link", "FC:75:16": "D-Link",
+    "00:0C:42": "MikroTik", "2C:C8:1B": "MikroTik", "48:8F:5A": "MikroTik", "4C:5E:0C": "MikroTik",
+    "64:D1:54": "MikroTik", "6C:3B:6B": "MikroTik", "78:9A:18": "MikroTik", "B8:69:F4": "MikroTik",
+    "CC:2D:E0": "MikroTik", "D4:CA:6D": "MikroTik", "DC:2C:6E": "MikroTik", "E4:8D:8C": "MikroTik",
+};
+function vendorFromMac(mac) {
+    if (!mac)
+        return "";
+    const prefix = mac.slice(0, 8).toUpperCase();
+    return MAC_OUI_VENDORS[prefix] ?? "";
+}
+function macHint(vendor) {
+    if (vendor === "TP-Link")
+        return "На стоковой прошивке TP-Link нет SSH и Linux-обхода. Нужен OpenWrt-совместимый роутер или отдельный шлюз (Raspberry Pi/мини-ПК).";
+    if (vendor === "ASUS")
+        return "Включите SSH в веб-интерфейсе ASUS/Merlin (Администрирование → Система → Включить SSH), затем установите zapret2 и helper zaiq-router.";
+    if (vendor === "Zyxel/Keenetic")
+        return "Включите SSH в веб-интерфейсе Keenetic (Управление → Общие настройки) или установите Entware + zapret2 + zaiq-router.";
+    if (vendor === "MikroTik")
+        return "RouterOS не Linux-роутер для zapret2 — потребуется контейнер/отдельный шлюз или свои команды.";
+    return "Проверьте, включён ли SSH на роутере, или используйте отдельный шлюз с OpenWrt/Keenetic+Entware/Raspberry Pi.";
+}
 exports.DEFAULT_ROUTER_CONFIG = DEFAULT_ROUTER_CONFIG;
 function clamp(value, min, max, fallback) {
     if (typeof value !== "number" || !Number.isFinite(value))
@@ -190,6 +229,7 @@ function normalizeConfig(raw) {
         enableCommand: cleanString(value.enableCommand, DEFAULT_ROUTER_CONFIG.enableCommand).trim(),
         disableCommand: cleanString(value.disableCommand, DEFAULT_ROUTER_CONFIG.disableCommand).trim(),
         statusCommand: cleanString(value.statusCommand, DEFAULT_ROUTER_CONFIG.statusCommand).trim(),
+        hostKey: cleanString(value.hostKey, DEFAULT_ROUTER_CONFIG.hostKey).trim(),
     };
 }
 function parseBypassState(stdout) {
@@ -211,6 +251,8 @@ class RouterManager {
     filePath;
     config;
     lastStatus = null;
+    loaded = false;
+    loadedMtime = -1;
     constructor(deps) {
         this.deps = deps;
         this.filePath = node_path_1.default.join(deps.projectRoot, "core", "router.json");
@@ -231,6 +273,33 @@ class RouterManager {
         }
         return "192.168.1.1";
     }
+    async getMacAddress(host) {
+        if (process.platform !== "win32" || !host)
+            return "";
+        try {
+            const { stdout } = await execFileAsync("arp", ["-a", host], { windowsHide: true, timeout: 3000 });
+            const match = /([0-9a-f]{2}(?:[-:][0-9a-f]{2}){5})/i.exec(stdout);
+            if (match) {
+                const mac = match[1].replace(/-/g, ":").toUpperCase();
+                if (mac !== "FF:FF:FF:FF:FF:FF" && mac !== "00:00:00:00:00:00")
+                    return mac;
+            }
+        }
+        catch {
+            // arp недоступен — пробуем PowerShell
+        }
+        try {
+            const command = `(Get-NetNeighbor -IPAddress '${host.replace(/[^0-9a-fA-F:.]/g, "")}' -ErrorAction SilentlyContinue | Where-Object { $_.LinkLayerAddress -and $_.LinkLayerAddress -ne '' } | Select-Object -First 1 -ExpandProperty LinkLayerAddress)`;
+            const { stdout } = await execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { windowsHide: true, timeout: 3000 });
+            const value = stdout.trim();
+            if (/^[0-9a-f]{2}(?:-[0-9a-f]{2}){5}$/i.test(value))
+                return value.replace(/-/g, ":").toUpperCase();
+        }
+        catch {
+            // ignore
+        }
+        return "";
+    }
     async detectRouter(options = {}) {
         const host = (typeof options.host === "string" && options.host.trim()) || await this.detectGateway();
         const httpPort = Number(options.httpPort) || 80;
@@ -239,7 +308,12 @@ class RouterManager {
         if (!httpInfo.ok && !options.httpPort)
             httpInfo = await fetchLocal(`https://${host}/`, 2000);
         const ssh = await probeSshBanner(host, Number(options.port) || 22, 1600);
-        const fingerprint = (httpInfo.ok || httpInfo.headers || httpInfo.body) ? fingerprintRouter(httpInfo) : null;
+        const mac = (options.skipMac || host === "127.0.0.1") ? "" : await this.getMacAddress(host);
+        const macVendor = vendorFromMac(mac);
+        let fingerprint = (httpInfo.ok || httpInfo.headers || httpInfo.body) ? fingerprintRouter(httpInfo) : null;
+        if (!fingerprint && macVendor) {
+            fingerprint = { vendor: macVendor, model: "", hint: macHint(macVendor) };
+        }
         const vendor = fingerprint?.vendor ?? "";
         const model = fingerprint?.model ?? "";
         const label = [vendor, model].filter(Boolean).join(" ").trim();
@@ -260,6 +334,7 @@ class RouterManager {
         }
         const result = {
             host,
+            mac,
             vendor,
             model,
             label: label || (host ? "Роутер" : ""),
@@ -278,15 +353,24 @@ class RouterManager {
     async load() {
         try {
             if ((0, node_fs_1.existsSync)(this.filePath)) {
+                const mtime = (0, node_fs_1.statSync)(this.filePath).mtimeMs;
+                if (this.loaded && mtime === this.loadedMtime)
+                    return this.config;
                 const raw = JSON.parse(await (0, promises_1.readFile)(this.filePath, "utf8"));
                 this.config = normalizeConfig(raw);
+                this.loadedMtime = mtime;
+                this.loaded = true;
             }
             else {
-                this.config = { ...DEFAULT_ROUTER_CONFIG };
+                if (!this.loaded)
+                    this.config = { ...DEFAULT_ROUTER_CONFIG };
+                this.loaded = true;
+                this.loadedMtime = -1;
             }
         }
         catch {
-            this.config = { ...DEFAULT_ROUTER_CONFIG };
+            if (!this.loaded)
+                this.config = { ...DEFAULT_ROUTER_CONFIG };
         }
         return this.config;
     }
@@ -296,10 +380,12 @@ class RouterManager {
     getPublicConfig() {
         return {
             ...this.config,
+            hostKey: "",
             password: "",
             passphrase: "",
             hasPassword: this.config.password.length > 0,
             hasPassphrase: this.config.passphrase.length > 0,
+            hasHostKey: this.config.hostKey.length > 0,
         };
     }
     async configure(patch) {
@@ -322,6 +408,12 @@ class RouterManager {
             if (typeof record[key] === "number")
                 merged[key] = record[key];
         }
+        if (record.clearPassword === true)
+            merged.password = "";
+        if (record.clearPassphrase === true)
+            merged.passphrase = "";
+        if (record.clearHostKey === true)
+            merged.hostKey = "";
         this.config = normalizeConfig(merged);
         await this.persist();
         this.lastStatus = null;
@@ -333,6 +425,13 @@ class RouterManager {
         const tempPath = `${this.filePath}.tmp`;
         await (0, promises_1.writeFile)(tempPath, `${JSON.stringify(this.config, null, 2)}\n`, "utf8");
         await (0, promises_1.rename)(tempPath, this.filePath);
+        try {
+            this.loadedMtime = (0, node_fs_1.statSync)(this.filePath).mtimeMs;
+            this.loaded = true;
+        }
+        catch {
+            // ignore
+        }
     }
     async runCommand(command) {
         const config = this.config;
@@ -360,7 +459,14 @@ class RouterManager {
             username: config.username,
             readyTimeout: config.connectTimeoutMs,
             keepaliveInterval: 0,
-            enableKeyboardInteractive: true,
+        };
+        let presentedHash = "";
+        connectConfig.hostHash = "sha256";
+        connectConfig.hostVerifier = (hash) => {
+            presentedHash = hash;
+            if (config.hostKey && config.hostKey !== hash)
+                return false;
+            return true;
         };
         if (privateKey) {
             connectConfig.privateKey = privateKey;
@@ -373,7 +479,7 @@ class RouterManager {
         if (config.password)
             connectConfig.tryKeyboard = true;
         const client = this.deps.createClient ? this.deps.createClient() : new (require("ssh2").Client)();
-        return await new Promise((resolve, reject) => {
+        const result = await new Promise((resolve, reject) => {
             let settled = false;
             let timer = null;
             const finish = (fn, value) => {
@@ -418,6 +524,10 @@ class RouterManager {
                 });
             });
             client.on("error", (error) => {
+                if (/verification failed|host denied/i.test(error.message)) {
+                    finish(reject, new Error(`SSH-ключ роутера ${config.host} не совпадает с сохранённым (защита от MITM). Если вы переустановили прошивку роутера, сбросьте сохранённый ключ в настройках.`));
+                    return;
+                }
                 finish(reject, new Error(`SSH ${config.host}: ${error.message}`));
             });
             client.on("timeout", () => {
@@ -430,6 +540,12 @@ class RouterManager {
                 finish(reject, error instanceof Error ? error : new Error(String(error)));
             }
         });
+        if (!this.config.hostKey && presentedHash && this.config.host === config.host) {
+            this.config.hostKey = presentedHash;
+            await this.persist();
+            this.deps.onLog("info", `Роутер: SSH-ключ ${config.host} сохранён (${presentedHash.slice(0, 16)}…)`);
+        }
+        return result;
     }
     async getStatus(options = {}) {
         await this.load();

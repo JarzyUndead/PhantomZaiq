@@ -103,6 +103,10 @@ const api = {
         start: () => invoke(ipcChannels_1.IpcChannels.tgwsStart),
         stop: () => invoke(ipcChannels_1.IpcChannels.tgwsStop),
         link: () => invoke(ipcChannels_1.IpcChannels.tgwsLink),
+        restart: () => invoke(ipcChannels_1.IpcChannels.tgwsRestart),
+        configGet: () => invoke(ipcChannels_1.IpcChannels.tgwsConfigGet),
+        configSave: (patch) => invoke(ipcChannels_1.IpcChannels.tgwsConfigSave, patch),
+        copyLink: () => invoke(ipcChannels_1.IpcChannels.tgwsCopyLink),
         onStatus: (callback) => subscribe(ipcChannels_1.IpcChannels.tgwsStatusEvent, callback),
     },
 };
@@ -164,6 +168,11 @@ function injectRouterWidget() {
   .detect-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 650; color: #e2e8f0; }
   .detect-text { color: #9aa8bd; }
   .btn.small { padding: 4px 8px; font-size: 11px; border-radius: 7px; }
+  .section-title { margin: 2px 0 8px; font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: #c4b5fd; }
+  .sep { height: 1px; margin: 14px 0 12px; background: rgba(148,163,184,.16); }
+  .inline-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 2px; }
+  .field input[readonly] { color: #a5b4fc; font-family: Consolas, monospace; font-size: 10.5px; }
+  .check.sub { margin-top: -4px; font-size: 11px; color: #94a3b8; }
 </style>
 <div class="wrap">
   <div class="toast" id="toast" hidden></div>
@@ -178,7 +187,21 @@ function injectRouterWidget() {
 </div>
 <div class="modal" id="modal" hidden>
   <div class="card">
-    <h3>Роутер · переключатель обхода</h3>
+    <h3>Настройки PhantomZaiq</h3>
+    <div class="section-title">Telegram-прокси (TgWsProxy)</div>
+    <div class="msg" id="tg-modal-status">Проверка статуса…</div>
+    <label class="check"><input type="checkbox" id="tg-f-enabled"> Запускать Telegram-прокси вместе с приложением</label>
+    <div class="row">
+      <label class="field">Порт прокси<input id="tg-f-port" type="number" min="1024" max="65535"></label>
+      <label class="field">Ссылка для Telegram<input id="tg-f-link" readonly></label>
+    </div>
+    <div class="inline-actions">
+      <button class="btn small" id="tg-btn-copy" type="button">Копировать ссылку</button>
+      <button class="btn small" id="tg-btn-connect" type="button">Подключить Telegram</button>
+      <button class="btn small" id="tg-btn-restart" type="button">Перезапустить прокси</button>
+    </div>
+    <div class="sep"></div>
+    <div class="section-title">Роутер (SSH)</div>
     <p class="hint">Подключение по SSH (OpenWrt/dropbear, Keenetic с Entware, Asus Merlin). Порт SSH обычно <b>22</b>, а не 80 (80 — это веб-интерфейс роутера). На стоковых прошивках TP-Link/D-Link и т. п. SSH обычно нет. На роутере должен быть установлен helper <b>/usr/local/bin/zaiq-router</b> (см. папку router в форке) или свои команды.</p>
     <div class="detect" id="detect-box">
       <div class="detect-head"><span id="detect-title">Определение роутера…</span><button class="btn small" id="btn-detect" type="button">Определить</button></div>
@@ -193,6 +216,8 @@ function injectRouterWidget() {
       <label class="field">Пользователь<input id="f-username" placeholder="root"></label>
       <label class="field">Пароль<input id="f-password" type="password" autocomplete="off" placeholder="не задан"></label>
     </div>
+    <label class="check sub"><input type="checkbox" id="f-clear-password"> Очистить сохранённый пароль</label>
+    <label class="check sub"><input type="checkbox" id="f-clear-hostkey"> Забыть сохранённый SSH-ключ роутера</label>
     <label class="field">Путь к приватному SSH-ключу (необязательно)<input id="f-key" placeholder="C:\\Users\\you\\.ssh\\id_ed25519"></label>
     <label class="field">Команда включения обхода<textarea id="f-enable"></textarea></label>
     <label class="field">Команда выключения обхода<textarea id="f-disable"></textarea></label>
@@ -221,12 +246,20 @@ function injectRouterWidget() {
     const detectBox = $("detect-box");
     const detectTitle = $("detect-title");
     const detectText = $("detect-text");
+    const tgModalStatus = $("tg-modal-status");
+    const tgFields = {
+        enabled: $("tg-f-enabled"),
+        port: $("tg-f-port"),
+        link: $("tg-f-link"),
+    };
     const fields = {
         enabled: $("f-enabled"),
         host: $("f-host"),
         port: $("f-port"),
         username: $("f-username"),
         password: $("f-password"),
+        clearPassword: $("f-clear-password"),
+        clearHostKey: $("f-clear-hostkey"),
         key: $("f-key"),
         enable: $("f-enable"),
         disable: $("f-disable"),
@@ -384,16 +417,46 @@ function injectRouterWidget() {
             tgLabel.textContent = "Telegram: порт занят";
             tgPill.title = tgStatus.message || "Порт 1443 занят другим приложением";
         }
+        else if (state === "error") {
+            tgDot.classList.add("err");
+            tgLabel.textContent = "Telegram: ошибка";
+            tgPill.title = tgStatus.message || "Ошибка Telegram-прокси. Нажмите, чтобы перезапустить";
+        }
         else {
             tgDot.classList.add("off");
             tgLabel.textContent = "Telegram: прокси ВЫКЛ";
             tgPill.title = "Нажмите, чтобы включить встроенный Telegram-прокси (TgWsProxy)";
         }
+        updateTgModal();
         const hot = Boolean(tgStatus?.running && !tgStatus?.linkedAt);
         tgLinkBtn.classList.toggle("hot", hot);
         tgLinkBtn.title = hot
             ? "Подключить прокси в Telegram Desktop (откроет ссылку tg://proxy)"
             : "Подключить / переподключить прокси в Telegram Desktop";
+    }
+    function updateTgModal() {
+        if (!tgModalStatus)
+            return;
+        const st = tgStatus?.state ?? "loading";
+        if (st === "running") {
+            tgModalStatus.className = "msg ok";
+            tgModalStatus.textContent = `Прокси работает на 127.0.0.1:${tgStatus.port}${tgStatus.linkedAt ? " · Telegram подключался" : " · Telegram ещё не подключён — нажмите «Подключить Telegram»"}`;
+        }
+        else if (st === "error" || st === "port-busy") {
+            tgModalStatus.className = "msg err";
+            tgModalStatus.textContent = tgStatus.message || "Ошибка Telegram-прокси";
+        }
+        else if (st === "starting") {
+            tgModalStatus.className = "msg";
+            tgModalStatus.textContent = "Прокси запускается…";
+        }
+        else {
+            tgModalStatus.className = "msg";
+            tgModalStatus.textContent = "Прокси выключен";
+        }
+        if (tgStatus?.link && tgFields.link && document.activeElement !== tgFields.link) {
+            tgFields.link.value = tgStatus.link;
+        }
     }
     async function refreshTg() {
         if (tgBusy)
@@ -501,12 +564,22 @@ function injectRouterWidget() {
         }
     }
     async function openSettings() {
+        let tgConfig = null;
         try {
-            config = await electron_1.ipcRenderer.invoke(ipcChannels_1.IpcChannels.routerConfigGet);
+            [config, tgConfig] = await Promise.all([
+                electron_1.ipcRenderer.invoke(ipcChannels_1.IpcChannels.routerConfigGet),
+                electron_1.ipcRenderer.invoke(ipcChannels_1.IpcChannels.tgwsConfigGet).catch(() => null),
+            ]);
         }
         catch (error) {
             showToast(error instanceof Error ? error.message : String(error), true);
             return;
+        }
+        if (tgConfig) {
+            tgFields.enabled.checked = tgConfig.enabled !== false;
+            tgFields.port.value = String(tgConfig.port || 1443);
+            tgFields.link.value = tgConfig.link || "";
+            updateTgModal();
         }
         fields.enabled.checked = config.enabled !== false;
         fields.host.value = config.host || "";
@@ -514,6 +587,8 @@ function injectRouterWidget() {
         fields.username.value = config.username || "";
         fields.password.value = "";
         fields.password.placeholder = config.hasPassword ? "сохранён — оставьте пустым" : "не задан";
+        fields.clearPassword.checked = false;
+        fields.clearHostKey.checked = false;
         fields.key.value = config.privateKeyPath || "";
         fields.enable.value = config.enableCommand || "";
         fields.disable.value = config.disableCommand || "";
@@ -543,6 +618,10 @@ function injectRouterWidget() {
         };
         if (fields.password.value)
             patch.password = fields.password.value;
+        if (fields.clearPassword.checked)
+            patch.clearPassword = true;
+        if (fields.clearHostKey.checked)
+            patch.clearHostKey = true;
         return patch;
     }
     async function saveSettings(keepOpen) {
@@ -553,6 +632,18 @@ function injectRouterWidget() {
         msg.textContent = "Сохранение…";
         msg.className = "msg";
         try {
+            try {
+                const tgPort = Number.parseInt(tgFields.port.value, 10) || 1443;
+                tgStatus = await electron_1.ipcRenderer.invoke(ipcChannels_1.IpcChannels.tgwsConfigSave, {
+                    enabled: tgFields.enabled.checked,
+                    port: tgPort,
+                });
+                renderTg();
+            }
+            catch (error) {
+                tgModalStatus.className = "msg err";
+                tgModalStatus.textContent = `Ошибка Telegram-прокси: ${error instanceof Error ? error.message : String(error)}`;
+            }
             config = await electron_1.ipcRenderer.invoke(ipcChannels_1.IpcChannels.routerConfigSave, collectPatch());
             msg.textContent = "Сохранено. Проверяю связь…";
             status = await electron_1.ipcRenderer.invoke(ipcChannels_1.IpcChannels.routerTest);
@@ -567,10 +658,10 @@ function injectRouterWidget() {
             }
             else if (status.state === "disabled") {
                 msg.className = "msg";
-                msg.textContent = "Интеграция с роутером выключена.";
+                msg.textContent = "Настройки сохранены (интеграция с роутером выключена).";
                 if (!keepOpen) {
                     modal.hidden = true;
-                    showToast("Интеграция с роутером выключена");
+                    showToast("Настройки сохранены");
                 }
             }
             else {
@@ -593,6 +684,36 @@ function injectRouterWidget() {
     gear.addEventListener("click", () => { void openSettings(); });
     tgPill.addEventListener("click", () => { void toggleTg(); });
     tgLinkBtn.addEventListener("click", () => { void linkTelegram(); });
+    $("tg-btn-connect").addEventListener("click", () => { void linkTelegram(); });
+    $("tg-btn-copy").addEventListener("click", async () => {
+        try {
+            tgStatus = await electron_1.ipcRenderer.invoke(ipcChannels_1.IpcChannels.tgwsCopyLink);
+            tgFields.link.value = tgStatus.link || "";
+            renderTg();
+            showToast("Ссылка tg://proxy скопирована в буфер обмена");
+        }
+        catch (error) {
+            showToast(error instanceof Error ? error.message : String(error), true);
+        }
+    });
+    $("tg-btn-restart").addEventListener("click", async () => {
+        if (tgBusy)
+            return;
+        tgBusy = true;
+        renderTg();
+        try {
+            tgStatus = await electron_1.ipcRenderer.invoke(ipcChannels_1.IpcChannels.tgwsRestart);
+            showToast(tgStatus.state === "running" ? "Telegram-прокси перезапущен" : (tgStatus.message || "Прокси не запустился"), tgStatus.state !== "running");
+        }
+        catch (error) {
+            showToast(error instanceof Error ? error.message : String(error), true);
+            await refreshTg();
+        }
+        finally {
+            tgBusy = false;
+            renderTg();
+        }
+    });
     $("btn-detect").addEventListener("click", () => { void detectRouter(true); });
     $("btn-cancel").addEventListener("click", () => { modal.hidden = true; });
     $("btn-save").addEventListener("click", () => { void saveSettings(false); });

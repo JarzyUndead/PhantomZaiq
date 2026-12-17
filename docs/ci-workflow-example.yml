@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  selftest:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install runtime dependency for tests
+        working-directory: app-extracted
+        run: npm install --omit=dev --ignore-scripts --no-audit --no-fund
+
+      - name: Syntax check Electron sources
+        shell: pwsh
+        run: |
+          Get-ChildItem app-extracted/dist/electron/electron -Recurse -Filter *.js | ForEach-Object {
+            node --check $_.FullName
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          node --check app-extracted/dist/renderer/assets/index-DwsBoaAj.js
+
+      - name: Run self-test
+        run: node scripts/selftest.js
+
+      - name: Pack app.asar (smoke build)
+        run: |
+          New-Item -ItemType Directory -Force -Path build | Out-Null
+          npx --yes @electron/asar pack app-extracted build/app.asar
+        shell: pwsh

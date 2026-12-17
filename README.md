@@ -23,7 +23,7 @@
 
 - 🚀 **Авто-обход сайтов**: движок zapret2 v1.0.9 сам определяет заблокированные домены через `--hostlist-auto` и подбирает рабочую стратегию обхода.
 - 🎮 **Игры и анти-читы**: игровые TCP/UDP-правила, исключение процессов популярных анти-читов (EAC, BattlEye, Vanguard, FACEIT и др.), безопасные фейковые пакеты (`badsum`, `tcp_ts`).
-- ✈️ **Встроенный Telegram-прокси**: [TgWsProxy v1.12.0](https://github.com/Flowseal/tg-ws-proxy) (Flowseal, MIT) запускается вместе с приложением и подключается в Telegram Desktop в один клик.
+- ✈️ **Встроенный Telegram-прокси**: [TgWsProxy v1.12.0](https://github.com/Flowseal/tg-ws-proxy) (Flowseal, MIT) запускается вместе с приложением; в настройках ⚙ можно менять порт, автозапуск, копировать ссылку и перезапускать прокси.
 - 🌐 **Готовый список Telegram / X (Twitter)**: `telegram.org`, `t.me`, `x.com`, `twitter.com`, `twimg.com`, `t.co` и их поддомены обходятся сразу, не дожидаясь автодетектора.
 - 🛠 **Кнопка «Роутер»**: управление обходом на роутере по SSH, автоопределение модели роутера и проверка наличия SSH. Для OpenWrt/Entware — готовый помощник `zaiq-router`.
 - 🎨 **Фиолетовая тема и иконка-призрак**: полностью обновлённый интерфейс, иконки, установщик и страница «О приложении».
@@ -122,7 +122,7 @@ resources/            конфиги, списки, Lua-скрипты движ�
 router/               zaiq-router и инструкция для кнопки «Роутер»
 installer/            installer.nsi, welcome.bmp, header.bmp, license.rtf
 scripts/              сборка, ребрендинг, генерация ассетов, self-test
-docs/                 баннеры, TECHNICAL.md, RELEASE_NOTES
+docs/                 баннеры, TECHNICAL.md, CHANGELOG.md, RELEASE_NOTES
 NOTICE.md             авторы и сторонние компоненты
 ```
 

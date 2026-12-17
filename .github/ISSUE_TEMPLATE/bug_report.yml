@@ -1,0 +1,60 @@
+name: Bug report
+description: Сообщить об ошибке в PhantomZaiq
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо за сообщение! Приложите отчёт из раздела «Диагностика» PhantomZaiq и опишите шаги воспроизведения.
+  - type: input
+    id: version
+    attributes:
+      label: Версия PhantomZaiq
+      placeholder: "1.0"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Версия Windows
+      placeholder: "Windows 11 24H2"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: Что произошло
+      description: Опишите ошибку и ожидаемое поведение
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Шаги воспроизведения
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Логи / диагностика
+      description: Вставьте отчёт из раздела «Диагностика» или строки из «Журнала»
+      render: text
+  - type: dropdown
+    id: router
+    attributes:
+      label: Используется ли функция «Роутер»
+      options:
+        - "Нет"
+        - "Да, OpenWrt"
+        - "Да, Keenetic/Entware"
+        - "Да, другой роутер"
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Проверки
+      options:
+        - label: Запускал(а) PhantomZaiq от имени администратора
+          required: true
+        - label: Проверил(а), что проблема не связана с блокировкой по IP или VPN
+          required: false

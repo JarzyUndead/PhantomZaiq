@@ -57,6 +57,7 @@ class TgWsProxyManager {
     child = null;
     spawnedByUs = false;
     logAttached = false;
+    lastError = null;
     constructor(deps) {
         this.deps = deps;
         this.dirPath = node_path_1.default.join(deps.projectRoot, "tgws");
@@ -162,7 +163,24 @@ class TgWsProxyManager {
         const pids = await this.findPids();
         const portOpen = await isPortOpen("127.0.0.1", this.settings.port, 400);
         const running = pids.length > 0;
-        const state = running ? (portOpen ? "running" : "starting") : (portOpen ? "port-busy" : "stopped");
+        let state;
+        if (running)
+            state = portOpen ? "running" : "starting";
+        else if (portOpen)
+            state = "port-busy";
+        else if (this.lastError)
+            state = "error";
+        else
+            state = "stopped";
+        const statusMessage = state === "running"
+            ? `Прокси работает на 127.0.0.1:${this.settings.port}`
+            : state === "starting"
+                ? "Прокси запускается…"
+                : state === "port-busy"
+                    ? `Порт ${this.settings.port} занят другим приложением`
+                    : state === "error"
+                        ? this.lastError
+                        : "Прокси остановлен";
         return {
             state,
             running,
@@ -173,13 +191,7 @@ class TgWsProxyManager {
             link: this.getLink(),
             linkedAt: this.settings.linkedAt,
             exePresent: (0, node_fs_1.existsSync)(this.exePath),
-            message: state === "running"
-                ? `Прокси работает на 127.0.0.1:${this.settings.port}`
-                : state === "starting"
-                    ? "Прокси запускается…"
-                    : state === "port-busy"
-                        ? `Порт ${this.settings.port} занят другим приложением`
-                        : "Прокси остановлен",
+            message: statusMessage,
             checkedAt: new Date().toISOString(),
         };
     }
@@ -224,6 +236,7 @@ class TgWsProxyManager {
         await this.ensureSetup();
         await this.persistSettings();
         this.logAttached = false;
+        this.lastError = null;
         const child = (0, node_child_process_1.spawn)(this.exePath, ["--portable"], {
             cwd: this.dirPath,
             windowsHide: true,
@@ -233,7 +246,8 @@ class TgWsProxyManager {
         this.child = child;
         this.spawnedByUs = true;
         child.on("error", (error) => {
-            this.deps.onLog("error", `Telegram-прокси: ошибка запуска — ${error.message}`);
+            this.lastError = `Ошибка запуска TgWsProxy: ${error.message}`;
+            this.deps.onLog("error", `Telegram-прокси: ${this.lastError}`);
             this.child = null;
             void this.emitStatus();
         });
@@ -241,7 +255,8 @@ class TgWsProxyManager {
             if (this.child === child)
                 this.child = null;
             if (this.settings.enabled) {
-                this.deps.onLog("warn", `Telegram-прокси: процесс завершился (код ${code ?? "?"})`);
+                this.lastError = `Процесс TgWsProxy неожиданно завершился (код ${code ?? "?"})`;
+                this.deps.onLog("warn", `Telegram-прокси: ${this.lastError}`);
             }
             void this.emitStatus();
         });
@@ -281,6 +296,7 @@ class TgWsProxyManager {
         }
         this.child = null;
         this.spawnedByUs = false;
+        this.lastError = null;
         this.deps.onLog("info", "Telegram-прокси: остановлен");
         return await this.emitStatus();
     }
@@ -295,6 +311,53 @@ class TgWsProxyManager {
         const status = await this.getStatus();
         const target = typeof desired === "boolean" ? desired : !status.running;
         return target ? await this.start() : await this.stop();
+    }
+    async getPublicSettings() {
+        await this.load();
+        return {
+            enabled: this.settings.enabled,
+            port: this.settings.port,
+            linkedAt: this.settings.linkedAt,
+            link: this.getLink(),
+        };
+    }
+    async configure(patch) {
+        await this.load();
+        const record = typeof patch === "object" && patch !== null ? patch : {};
+        if (typeof record.enabled === "boolean")
+            this.settings.enabled = record.enabled;
+        let portChanged = false;
+        if (typeof record.port === "number" && Number.isInteger(record.port) && record.port >= 1024 && record.port <= 65535 && record.port !== this.settings.port) {
+            this.settings.port = record.port;
+            portChanged = true;
+        }
+        await this.persistSettings();
+        if (portChanged) {
+            const wasRunning = (await this.findPids()).length > 0;
+            if (wasRunning)
+                await this.stop({ persist: false });
+            await this.ensureSetup();
+            if (this.settings.enabled)
+                return await this.start();
+            return await this.getStatus();
+        }
+        if (!this.settings.enabled)
+            return await this.stop({ persist: false });
+        const status = await this.getStatus();
+        if (!status.running)
+            return await this.start();
+        return status;
+    }
+    async restart() {
+        await this.load();
+        const wasRunning = (await this.findPids()).length > 0;
+        if (wasRunning || this.settings.enabled) {
+            await this.stop({ persist: false });
+        }
+        this.settings.enabled = true;
+        this.lastError = null;
+        await this.persistSettings();
+        return await this.start();
     }
     async openTelegramLink() {
         await this.load();

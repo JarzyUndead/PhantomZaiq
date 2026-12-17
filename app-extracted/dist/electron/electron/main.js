@@ -782,6 +782,14 @@ function registerIpc(services) {
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.tgwsStart, () => services.tgws.start());
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.tgwsStop, () => services.tgws.stop());
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.tgwsLink, () => services.tgws.openTelegramLink());
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.tgwsRestart, () => services.tgws.restart());
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.tgwsConfigGet, () => services.tgws.getPublicSettings());
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.tgwsConfigSave, (_event, rawPatch) => services.tgws.configure(isRecord(rawPatch) ? rawPatch : {}));
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.tgwsCopyLink, async () => {
+        const status = await services.tgws.getStatus();
+        electron_1.clipboard.writeText(status.link);
+        return status;
+    });
 }
 async function bootstrap() {
     const projectRoot = resolveProjectRoot();

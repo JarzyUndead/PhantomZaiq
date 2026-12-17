@@ -6,6 +6,9 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.AutoBypass = void 0;
 const promises_1 = require("node:fs/promises");
 const node_path_1 = __importDefault(require("node:path"));
+const node_child_process_1 = require("node:child_process");
+const node_util_1 = require("node:util");
+const execFileAsync = (0, node_util_1.promisify)(node_child_process_1.execFile);
 const AUTO_LIST_RELATIVE = ["runtime", "lists", "list-auto.txt"];
 const DEFAULT_OPTIONS = {
     pollIntervalMs: 2000,
@@ -15,7 +18,19 @@ const DEFAULT_OPTIONS = {
     cooldownMs: 10 * 60 * 1000,
     maxCandidates: 8,
     maxAutoTunePerSession: 12,
+    deferWhileGaming: true,
+    deferRetryMs: 5 * 60 * 1000,
 };
+const GAMING_OR_STREAMING_PROCESSES = new Set([
+    "obs64.exe", "obs32.exe", "streamlabs.exe", "streamlabs obs.exe", "twitchstudio.exe",
+    "cs2.exe", "csgo.exe", "valorant-win64-shipping.exe", "valorant.exe", "league of legends.exe",
+    "dota2.exe", "rustclient.exe", "gta5.exe", "gtav.exe", "rdr2.exe", "fortniteclient-win64-shipping.exe",
+    "robloxplayerbeta.exe", "minecraft.windows.exe", "javaw.exe", "genshinimpact.exe", "yuanshen.exe",
+    "wuthering waves.exe", "client-win64-shipping.exe", "tslgame.exe", "r5apex.exe", "r5apex_dx12.exe",
+    "pubg-win64-shipping.exe", "dayz_x64.exe", "rainbowsix.exe", "rainbowsix_dx11.exe", "destiny2.exe",
+    "warframe.x64.exe", "worldoftanks.exe", "tanki.exe", "overwatch.exe", "cod.exe", "modernwarfare.exe",
+    "bf2042.exe", "fifa23.exe", "fc24.exe", "fc25.exe", "ea fc 25.exe", "deadbydaylight-win64-shipping.exe",
+]);
 /**
  * Порядок перебора стратегий при автоподборе обхода для заблокированного
  * домена. Первым идёт универсальный "auto", затем наиболее сильные пресеты.
@@ -84,10 +99,77 @@ class AutoBypass {
     cooldowns = new Map();
     autoTuneCount = 0;
     outcomes = new Map();
+    stateFilePath;
+    stateLoaded = false;
+    retryTimers = new Set();
     constructor(deps) {
         this.deps = deps;
         this.options = { ...DEFAULT_OPTIONS, ...(deps.options ?? {}) };
         this.filePath = node_path_1.default.join(deps.projectRoot, ...AUTO_LIST_RELATIVE);
+        this.stateFilePath = node_path_1.default.join(deps.projectRoot, "core", "auto-bypass.json");
+    }
+    async loadState() {
+        if (this.stateLoaded)
+            return;
+        this.stateLoaded = true;
+        try {
+            const raw = JSON.parse(await (0, promises_1.readFile)(this.stateFilePath, "utf8"));
+            if (raw && typeof raw === "object" && raw.outcomes && typeof raw.outcomes === "object") {
+                for (const [host, outcome] of Object.entries(raw.outcomes)) {
+                    if (typeof host === "string" && outcome && typeof outcome === "object")
+                        this.outcomes.set(host, outcome);
+                }
+            }
+        }
+        catch {
+            // файла ещё нет — это нормально
+        }
+    }
+    async saveState() {
+        try {
+            await (0, promises_1.mkdir)(node_path_1.default.dirname(this.stateFilePath), { recursive: true });
+            const payload = { version: 1, updatedAt: new Date().toISOString(), outcomes: Object.fromEntries(this.outcomes) };
+            const temp = `${this.stateFilePath}.tmp`;
+            await (0, promises_1.writeFile)(temp, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+            await (0, promises_1.rename)(temp, this.stateFilePath);
+        }
+        catch {
+            // не критично для работы автоподбора
+        }
+    }
+    recordOutcome(host, outcome) {
+        this.outcomes.set(host, outcome);
+        void this.saveState();
+    }
+    async detectGamingOrStreaming() {
+        if (process.platform !== "win32")
+            return "";
+        try {
+            const { stdout } = await execFileAsync("tasklist", ["/FO", "CSV", "/NH"], { windowsHide: true, timeout: 4000, maxBuffer: 4 * 1024 * 1024 });
+            for (const line of stdout.split(/\r?\n/)) {
+                const match = line.match(/^"([^"]+)"/);
+                if (!match)
+                    continue;
+                const name = match[1].toLowerCase();
+                if (GAMING_OR_STREAMING_PROCESSES.has(name))
+                    return match[1];
+            }
+        }
+        catch {
+            // не смогли проверить — не блокируем подбор
+        }
+        return "";
+    }
+    scheduleRetry(host) {
+        const timer = setTimeout(() => {
+            this.retryTimers.delete(timer);
+            if (!this.queue.includes(host))
+                this.queue.push(host);
+            void this.processQueue();
+        }, this.options.deferRetryMs);
+        if (typeof timer.unref === "function")
+            timer.unref();
+        this.retryTimers.add(timer);
     }
     start() {
         if (this.timer !== null)
@@ -125,6 +207,7 @@ class AutoBypass {
         }
     }
     async tick() {
+        await this.loadState();
         const hosts = await this.readHosts();
         if (hosts === null)
             return;
@@ -183,13 +266,21 @@ class AutoBypass {
         }
         const first = await this.probe(host);
         if (first.status === "ok") {
-            this.outcomes.set(host, { profileId: status.profileId, profileName: status.profileName, at: new Date().toISOString(), tuned: false });
+            this.recordOutcome(host, { profileId: status.profileId, profileName: status.profileName, at: new Date().toISOString(), tuned: false });
             this.deps.onLog("info", `Авто-обход: ${host} открывается через «${status.profileName ?? status.profileId ?? "текущий профиль"}»`);
             return;
         }
         if (isDnsFailure(first.error)) {
             this.deps.onLog("info", `Авто-обход: ${host} не резолвится в DNS — пропускаю`);
             return;
+        }
+        if (this.options.deferWhileGaming) {
+            const busyProcess = await this.detectGamingOrStreaming();
+            if (busyProcess) {
+                this.deps.onLog("info", `Авто-обход: ${host} — перебор стратегий отложен на ${Math.round(this.options.deferRetryMs / 60000)} мин (запущен ${busyProcess})`);
+                this.scheduleRetry(host);
+                return;
+            }
         }
         const last = this.cooldowns.get(host);
         if (last !== undefined && Date.now() - last < this.options.cooldownMs) {
@@ -262,7 +353,7 @@ class AutoBypass {
             }
         }
         if (solved !== null) {
-            this.outcomes.set(host, { profileId: solved.id, profileName: solved.name, at: new Date().toISOString(), tuned: true });
+            this.recordOutcome(host, { profileId: solved.id, profileName: solved.name, at: new Date().toISOString(), tuned: true });
             this.deps.onLog("info", `Авто-обход: для ${host} подобрана рабочая стратегия «${solved.name}» (${solved.id})`);
             try {
                 await this.deps.onProfileSelected?.(solved.id);
@@ -272,7 +363,7 @@ class AutoBypass {
             }
             return;
         }
-        this.outcomes.set(host, { profileId: originalId, profileName: initial.profileName, at: new Date().toISOString(), tuned: false, failed: true });
+        this.recordOutcome(host, { profileId: originalId, profileName: initial.profileName, at: new Date().toISOString(), tuned: false, failed: true });
         const current = await this.deps.processManager.getStatus();
         if (current.state === "running" && current.profileId === currentId) {
             try {
