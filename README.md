@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://github.com/JarzyUndead/PhantomZaiq/releases/latest"><img src="https://img.shields.io/badge/version-0.4.0-a06be8?style=for-the-badge" alt="version" /></a>
   <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-a06be8?style=for-the-badge&logo=windows11&logoColor=white" alt="Windows" />
-  <img src="https://img.shields.io/badge/fork%20of-Zaiq-a06be8?style=for-the-badge" alt="fork of Zaiq" />
+  <a href="https://github.com/zaibat228"><img src="https://img.shields.io/badge/fork%20of-Zaiq-a06be8?style=for-the-badge" alt="fork of Zaiq" /></a>
   <img src="https://img.shields.io/badge/Telegram%20proxy-TgWsProxy%201.12.0-a06be8?style=for-the-badge&logo=telegram&logoColor=white" alt="TgWsProxy" />
   <a href="https://github.com/JarzyUndead"><img src="https://img.shields.io/badge/author-JarzyUndead-a06be8?style=for-the-badge&logo=github&logoColor=white" alt="author" /></a>
 </p>
@@ -15,7 +15,7 @@
 **PhantomZaiq** — форк приложения **Zaiq** для Windows: авто-обход DPI-блокировок для сайтов и игр, встроенный Telegram-прокси (TgWsProxy) и управление обходом на роутере по SSH.
 
 > **Разработчик форка:** [JarzyUndead](https://github.com/JarzyUndead)
-> **Оригинальный проект:** Zaiq — автор [Andrey Morozov (andmz)](https://t.me/+Jg22yTt0EhwyMjli). PhantomZaiq сделан на базе оригинального Zaiq; авторство и оригинальная лицензия сохранены.
+> **Оригинальный проект:** Zaiq — автор [Andrey Morozov (andmz)](https://github.com/zaibat228) · [GitHub](https://github.com/zaibat228) · [Telegram-канал Zaiq](https://t.me/+Jg22yTt0EhwyMjli). PhantomZaiq сделан на базе оригинального Zaiq; авторство и оригинальная лицензия сохранены.
 
 ---
 
@@ -131,7 +131,7 @@ NOTICE.md             авторы и сторонние компоненты
 ## 🙏 Авторы и благодарности
 
 - **JarzyUndead** — разработчик форка PhantomZaiq — [github.com/JarzyUndead](https://github.com/JarzyUndead)
-- **Andrey Morozov (andmz)** — автор оригинального Zaiq — [Telegram-канал Zaiq](https://t.me/+Jg22yTt0EhwyMjli)
+- **Andrey Morozov (andmz)** — автор оригинального Zaiq — [GitHub](https://github.com/zaibat228) · [Telegram-канал Zaiq](https://t.me/+Jg22yTt0EhwyMjli)
 - **Flowseal** — автор [TgWsProxy](https://github.com/Flowseal/tg-ws-proxy) (MIT)
 - **bol-van** — автор [zapret2](https://github.com/bol-van/zapret2)
 - Сообществу zapret и разработчикам WinDivert/Electron/ssh2

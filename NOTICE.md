@@ -5,7 +5,7 @@
 PhantomZaiq — форк приложения **Zaiq**.
 
 - **Разработчик форка:** JarzyUndead — https://github.com/JarzyUndead
-- **Оригинальный проект:** Zaiq — автор **Andrey Morozov (andmz)**, Telegram-канал: https://t.me/+Jg22yTt0EhwyMjli
+- **Оригинальный проект:** Zaiq — автор **Andrey Morozov (andmz)**, GitHub: https://github.com/zaibat228, Telegram-канал: https://t.me/+Jg22yTt0EhwyMjli
 
 PhantomZaiq создан на базе оригинального Zaiq с сохранением авторства, оригинальной лицензии и упоминания автора. Оригинальный текст лицензии Zaiq находится в [`resources/assets/license.txt`](resources/assets/license.txt) (в начало добавлена шапка форка, остальной текст не изменён).
 
