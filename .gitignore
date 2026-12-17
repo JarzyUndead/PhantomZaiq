@@ -1,0 +1,26 @@
+# Сборки, временные файлы и пользовательские данные
+/dist/
+/build/
+/backup-original/
+/installer/stage/
+/installer/*_preview.*
+
+# node_modules (устанавливаются командой npm install в app-extracted)
+/app-extracted/node_modules/
+
+# Пользовательские данные и логи, создаваемые приложением
+/resources/core/router.json
+/resources/core/tgws.json
+/resources/core/history.json
+/resources/core/auto-bypass.json
+/resources/core/snapshots/
+/resources/core/*.log
+/resources/tgws/TgWsProxy_data/
+/resources/runtime/lists/*.log
+
+# Прочее
+Thumbs.db
+Desktop.ini
+.DS_Store
+*.tmp
+*.bak

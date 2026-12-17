@@ -1,0 +1,15 @@
+{
+  "presetId": "auto",
+  "minimizeToTray": false,
+  "closeToTray": true,
+  "autoStart": false,
+  "autoStartEngine": false,
+  "healthTimeoutMs": 4000,
+  "autoReaction": {
+    "enabled": false,
+    "intervalMs": 60000,
+    "failureThreshold": 3,
+    "action": "restart",
+    "cooldownMs": 300000
+  }
+}

@@ -1,0 +1,441 @@
+"use strict";
+var __importDefault = (this && this.__importDefault) || function (mod) {
+    return (mod && mod.__esModule) ? mod : { "default": mod };
+};
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.ProcessManager = void 0;
+const node_child_process_1 = require("node:child_process");
+const node_fs_1 = require("node:fs");
+const node_path_1 = __importDefault(require("node:path"));
+const node_util_1 = require("node:util");
+const execFileAsync = (0, node_util_1.promisify)(node_child_process_1.execFile);
+const LOG_LIMIT = 2000;
+const STOP_TIMEOUT_MS = 3000;
+const ENGINE_IMAGES = ["zaiq-engine.exe"];
+const ENGINE_LABEL = "сетевой движок";
+const DRIVER_LABEL = "драйвер перехвата";
+const MASK_RULES = [
+    [/zaiq-engine\.exe/gi, ENGINE_LABEL],
+    [/winws2?(?:\.exe)?/gi, ENGINE_LABEL],
+    [/windivert(?:64)?\.(?:dll|sys)/gi, DRIVER_LABEL],
+    [/windivert/gi, DRIVER_LABEL],
+];
+function sanitizeLogMessage(message) {
+    return MASK_RULES.reduce((text, [pattern, replacement]) => text.replace(pattern, replacement), message);
+}
+const LIST_ARG_PATTERN = /^--(?:hostlist|hostlist-auto|hostlist-exclude|ipset|ipset-exclude)=(.+)$/;
+/** Файлы списков, которые движок не сможет зарегистрировать (нет файла или он пустой). */
+function findBrokenListFiles(args) {
+    const broken = new Set();
+    for (const arg of args) {
+        const file = LIST_ARG_PATTERN.exec(arg)?.[1];
+        if (!file)
+            continue;
+        try {
+            if (!(0, node_fs_1.existsSync)(file) || (0, node_fs_1.statSync)(file).size === 0)
+                broken.add(node_path_1.default.basename(file));
+        }
+        catch {
+            broken.add(node_path_1.default.basename(file));
+        }
+    }
+    return [...broken];
+}
+function asExecError(error) {
+    if (typeof error === "object" && error !== null)
+        return error;
+    return { message: String(error) };
+}
+async function queryService(name) {
+    try {
+        const { stdout } = await execFileAsync("sc", ["query", name], { windowsHide: true });
+        return { found: true, running: /RUNNING/i.test(stdout) };
+    }
+    catch {
+        return { found: false, running: false };
+    }
+}
+class ProcessManager {
+    projectRoot;
+    engineDir;
+    binDir;
+    executable;
+    profiles;
+    onStatus;
+    onLog;
+    prepare;
+    state = "stopped";
+    child = null;
+    presetId = null;
+    presetName = null;
+    profileId = null;
+    profileName = null;
+    startedAt = null;
+    lastExitCode = null;
+    lastError = null;
+    duplicatePids = [];
+    driver = { filePresent: false, serviceState: "unknown" };
+    logs = [];
+    logSequence = 0;
+    stdoutBuffer = "";
+    stderrBuffer = "";
+    constructor(options) {
+        this.projectRoot = options.projectRoot;
+        this.engineDir = node_path_1.default.join(this.projectRoot, "runtime");
+        this.binDir = node_path_1.default.join(this.engineDir, "bin");
+        this.executable = node_path_1.default.join(this.binDir, "zaiq-engine.exe");
+        this.profiles = options.profiles;
+        this.onStatus = options.onStatus;
+        this.onLog = options.onLog;
+        this.prepare = options.prepare ?? null;
+        void this.refreshDriver();
+    }
+    hasProcess() {
+        return this.child !== null;
+    }
+    getProfileId() {
+        return this.profileId;
+    }
+    getLogs(limit = 300) {
+        const safeLimit = Math.max(1, Math.min(limit, LOG_LIMIT));
+        return {
+            entries: this.logs.slice(-safeLimit).map((entry) => ({ ...entry })),
+            total: this.logs.length,
+        };
+    }
+    clearLogs() {
+        this.logs = [];
+    }
+    /** Публичная запись служебного сообщения в общий буфер логов. */
+    log(level, message) {
+        this.appendLog(level, "system", message);
+    }
+    currentStatus() {
+        return this.snapshot();
+    }
+    async getStatus() {
+        await this.refreshDriver();
+        return this.snapshot();
+    }
+    async start(profileId) {
+        if (this.state === "starting" || this.state === "stopping") {
+            throw new Error("Процесс находится в переходном состоянии, повторите попытку");
+        }
+        // Останавливаем предыдущий экземпляр, чтобы не было дублей.
+        if (this.child)
+            await this.stop();
+        const plan = await this.profiles.resolve(profileId);
+        if (!(0, node_fs_1.existsSync)(this.executable)) {
+            this.lastError = "Не найден модуль сетевого движка. Проверьте установку PhantomZaiq.";
+            this.setState("error");
+            this.appendLog("error", "system", this.lastError);
+            return this.snapshot();
+        }
+        const leftovers = await this.findEnginePids();
+        this.duplicatePids = leftovers;
+        for (const pid of leftovers) {
+            this.appendLog("warn", "system", `${ENGINE_LABEL} уже запущен (PID ${pid}), останавливаю`);
+            await this.killPid(pid);
+        }
+        if (leftovers.length > 0)
+            this.duplicatePids = [];
+        for (const name of this.prepare?.() ?? []) {
+            this.appendLog("warn", "system", `Пользовательский список ${name} был пустым — добавлена заглушка`);
+        }
+        const args = this.buildArgs(plan.args);
+        const broken = findBrokenListFiles(args);
+        if (broken.length > 0) {
+            this.lastError = `Отсутствуют или пусты файлы списков: ${broken.join(", ")}. Восстановите папку runtime\\lists или переустановите PhantomZaiq.`;
+            this.setState("error");
+            this.appendLog("error", "system", this.lastError);
+            return this.snapshot();
+        }
+        this.appendLog("info", "system", `Запуск: ${plan.profile.name} (${plan.preset.id}), аргументов: ${args.length}`);
+        this.presetId = plan.preset.id;
+        this.presetName = plan.preset.name;
+        this.profileId = plan.profile.id;
+        this.profileName = plan.profile.name;
+        this.lastError = null;
+        this.setState("starting");
+        const child = (0, node_child_process_1.spawn)(this.executable, args, {
+            cwd: this.binDir,
+            windowsHide: true,
+            stdio: ["ignore", "pipe", "pipe"],
+        });
+        this.child = child;
+        this.attachStreams(child);
+        child.on("error", (error) => {
+            const errno = error;
+            const message = errno.code === "EACCES"
+                ? "Недостаточно прав для запуска сетевого движка. Перезапустите PhantomZaiq от имени администратора."
+                : sanitizeLogMessage(error.message);
+            this.lastError = message;
+            this.appendLog("error", "system", `Ошибка запуска сетевого движка: ${message}`);
+            this.setState("error");
+        });
+        child.on("exit", (code, signal) => {
+            this.flushStreams();
+            this.lastExitCode = code;
+            const wasStopping = this.state === "stopping";
+            if (this.child === child)
+                this.child = null;
+            this.startedAt = null;
+            if (wasStopping) {
+                this.appendLog("info", "system", "Процесс остановлен");
+                this.setState("stopped");
+                return;
+            }
+            if (code === 0) {
+                this.appendLog("warn", "system", `${ENGINE_LABEL} завершился (код 0)`);
+                this.setState("stopped");
+                return;
+            }
+            const reason = signal ? `сигнал ${signal}` : `код ${code ?? "неизвестен"}`;
+            this.lastError = `${ENGINE_LABEL} неожиданно завершился: ${reason}`;
+            this.appendLog("error", "system", this.lastError);
+            this.setState("error");
+        });
+        this.startedAt = Date.now();
+        this.setState("running");
+        await this.refreshDriver();
+        return this.snapshot();
+    }
+    async stop() {
+        const child = this.child;
+        if (!child) {
+            await this.killLeftovers();
+            this.startedAt = null;
+            this.lastError = null;
+            this.setState("stopped");
+            return this.snapshot();
+        }
+        this.setState("stopping");
+        const exited = this.waitForExit(child);
+        try {
+            child.kill();
+        }
+        catch (error) {
+            this.appendLog("warn", "system", `Не удалось мягко остановить ${ENGINE_LABEL}: ${asExecError(error).message ?? "неизвестно"}`);
+        }
+        const finished = await this.raceWithTimeout(exited, STOP_TIMEOUT_MS);
+        if (!finished && child.pid !== undefined) {
+            this.appendLog("warn", "system", `${ENGINE_LABEL} не завершился за ${STOP_TIMEOUT_MS} мс, принудительная остановка`);
+            await this.killPid(child.pid);
+        }
+        if (this.child === child)
+            this.child = null;
+        this.startedAt = null;
+        this.lastError = null;
+        this.setState("stopped");
+        return this.snapshot();
+    }
+    /**
+     * Аварийная очистка: останавливает процесс сетевого движка
+     * и пытается остановить службу драйвера перехвата.
+     */
+    async cleanup() {
+        const actions = [];
+        await this.stop();
+        actions.push("Текущий процесс остановлен");
+        const pids = await this.findEnginePids();
+        const killedPids = [];
+        for (const pid of pids) {
+            if (await this.killPid(pid)) {
+                killedPids.push(pid);
+                actions.push(`Удалён зависший процесс сетевого движка (PID ${pid})`);
+            }
+        }
+        const before = await queryService("WinDivert");
+        let serviceStopped = false;
+        if (before.found) {
+            actions.push(`${DRIVER_LABEL} найден`);
+            if (before.running) {
+                await this.stopService("WinDivert", actions, DRIVER_LABEL);
+                serviceStopped = true;
+            }
+            else {
+                actions.push(`Служба ${DRIVER_LABEL} уже остановлена`);
+            }
+        }
+        else {
+            actions.push(`Служба ${DRIVER_LABEL} не зарегистрирована`);
+        }
+        const after = await queryService("WinDivert");
+        if (before.running && !after.running)
+            serviceStopped = true;
+        await this.refreshDriver();
+        return {
+            killedPids,
+            serviceFound: before.found,
+            serviceStopped,
+            actions,
+            status: this.snapshot(),
+        };
+    }
+    async stopService(name, actions, label) {
+        try {
+            await execFileAsync("sc", ["stop", name], { windowsHide: true });
+            actions.push(`Служба ${label} остановлена`);
+        }
+        catch (error) {
+            actions.push(`Не удалось остановить службу ${label}: ${asExecError(error).message ?? "неизвестно"}`);
+        }
+    }
+    buildArgs(args) {
+        return args.map((arg) => this.absolutize(arg));
+    }
+    /** Преобразует относительные пути runtime/... в абсолютные (cwd = runtime/bin). */
+    absolutize(arg) {
+        return arg.replace(/(^|[=@,])(runtime[\\/][^:,]*)/g, (_match, prefix, relative) => `${prefix}${node_path_1.default.join(this.projectRoot, relative)}`);
+    }
+    attachStreams(child) {
+        child.stdout?.setEncoding("utf8");
+        child.stderr?.setEncoding("utf8");
+        child.stdout?.on("data", (chunk) => {
+            this.stdoutBuffer = this.consumeLines(this.stdoutBuffer + chunk, "stdout", "info");
+        });
+        child.stderr?.on("data", (chunk) => {
+            this.stderrBuffer = this.consumeLines(this.stderrBuffer + chunk, "stderr", "error");
+        });
+    }
+    consumeLines(buffer, stream, level) {
+        const lines = buffer.split(/\r?\n/);
+        const rest = lines.pop() ?? "";
+        for (const line of lines) {
+            const message = line.trim();
+            if (message)
+                this.appendLog(level, stream, message);
+        }
+        return rest;
+    }
+    flushStreams() {
+        if (this.stdoutBuffer.trim()) {
+            this.appendLog("info", "stdout", this.stdoutBuffer.trim());
+        }
+        if (this.stderrBuffer.trim()) {
+            this.appendLog("error", "stderr", this.stderrBuffer.trim());
+        }
+        this.stdoutBuffer = "";
+        this.stderrBuffer = "";
+    }
+    appendLog(level, stream, message) {
+        this.logSequence += 1;
+        const entry = {
+            id: this.logSequence,
+            timestamp: new Date().toISOString(),
+            level,
+            stream,
+            message: sanitizeLogMessage(message),
+        };
+        this.logs.push(entry);
+        if (this.logs.length > LOG_LIMIT)
+            this.logs.splice(0, this.logs.length - LOG_LIMIT);
+        this.onLog({ ...entry });
+    }
+    snapshot() {
+        return {
+            state: this.state,
+            pid: pidOfCurrent(this.child),
+            presetId: this.presetId,
+            presetName: this.presetName,
+            profileId: this.profileId,
+            profileName: this.profileName,
+            startedAt: this.startedAt === null ? null : new Date(this.startedAt).toISOString(),
+            uptimeMs: this.startedAt === null ? 0 : Math.max(0, Date.now() - this.startedAt),
+            lastExitCode: this.lastExitCode,
+            error: this.lastError,
+            driver: { ...this.driver },
+            duplicatePids: [...this.duplicatePids],
+        };
+    }
+    setState(state) {
+        if (this.state === state)
+            return;
+        this.state = state;
+        this.onStatus(this.snapshot());
+    }
+    async refreshDriver() {
+        const filePresent = (0, node_fs_1.existsSync)(node_path_1.default.join(this.binDir, "WinDivert64.sys"))
+            && (0, node_fs_1.existsSync)(node_path_1.default.join(this.binDir, "WinDivert.dll"));
+        const service = await queryService("WinDivert");
+        let serviceState;
+        if (!service.found)
+            serviceState = "absent";
+        else if (service.running)
+            serviceState = "running";
+        else
+            serviceState = "stopped";
+        const next = { filePresent, serviceState };
+        if (next.filePresent !== this.driver.filePresent || next.serviceState !== this.driver.serviceState) {
+            this.driver = next;
+            this.onStatus(this.snapshot());
+        }
+        else {
+            this.driver = next;
+        }
+    }
+    async findEnginePids() {
+        if (process.platform !== "win32")
+            return [];
+        const pids = new Set();
+        for (const image of ENGINE_IMAGES) {
+            try {
+                const { stdout } = await execFileAsync("tasklist", ["/FI", `IMAGENAME eq ${image}`, "/FO", "CSV", "/NH"], { windowsHide: true });
+                for (const line of stdout.split(/\r?\n/)) {
+                    const match = line.match(/^"[^"]+","(\d+)"/);
+                    if (match?.[1]) {
+                        const pid = Number.parseInt(match[1], 10);
+                        if (Number.isInteger(pid) && pid > 0)
+                            pids.add(pid);
+                    }
+                }
+            }
+            catch {
+                // tasklist недоступен — считаем, что процессов нет.
+            }
+        }
+        return [...pids];
+    }
+    async killLeftovers() {
+        const pids = await this.findEnginePids();
+        this.duplicatePids = pids;
+        for (const pid of pids)
+            await this.killPid(pid);
+    }
+    async killPid(pid) {
+        if (process.platform !== "win32" || pid <= 0)
+            return false;
+        try {
+            await execFileAsync("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true });
+            return true;
+        }
+        catch {
+            return false;
+        }
+    }
+    waitForExit(child) {
+        if (child.exitCode !== null)
+            return Promise.resolve();
+        return new Promise((resolve) => {
+            child.once("exit", () => resolve());
+        });
+    }
+    async raceWithTimeout(promise, timeoutMs) {
+        let timer = null;
+        const timeout = new Promise((resolve) => {
+            timer = setTimeout(() => resolve(false), timeoutMs);
+            timer.unref();
+        });
+        const result = await Promise.race([promise.then(() => true), timeout]);
+        if (timer)
+            clearTimeout(timer);
+        return result;
+    }
+}
+exports.ProcessManager = ProcessManager;
+function pidOfCurrent(child) {
+    if (child === null)
+        return null;
+    const pid = child.pid;
+    return typeof pid === "number" && pid > 0 ? pid : null;
+}

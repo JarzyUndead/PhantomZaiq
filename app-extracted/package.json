@@ -1,0 +1,20 @@
+{
+  "name": "phantomzaiq",
+  "version": "0.4.0",
+  "private": true,
+  "author": "JarzyUndead (https://github.com/JarzyUndead) — форк Zaiq",
+  "description": "PhantomZaiq — форк Zaiq от JarzyUndead (https://github.com/JarzyUndead) на базе оригинального Zaiq Андрея Морозова (andmz): авто-обход сайтов и игр, управление роутером",
+  "main": "dist/electron/electron/main.js",
+  "dependencies": {
+    "ssh2": "^1.17.0"
+  },
+  "allowScripts": {
+    "electron@33.4.11": true,
+    "esbuild@0.25.12": true
+  },
+  "productName": "PhantomZaiq",
+  "forkAuthor": "JarzyUndead",
+  "forkAuthorGithub": "https://github.com/JarzyUndead",
+  "originalAuthor": "Andrey Morozov (andmz)",
+  "originalProject": "Zaiq"
+}

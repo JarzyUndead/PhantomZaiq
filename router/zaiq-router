@@ -1,0 +1,80 @@
+#!/bin/sh
+# Zaiq router helper: включает/выключает готовый обход (zapret2/nfqws2) на роутере.
+# Установка: scp zaiq-router root@192.168.1.1:/usr/local/bin/ && ssh root@192.168.1.1 "chmod +x /usr/local/bin/zaiq-router"
+# Использование: zaiq-router enable | disable | status
+
+CUSTOM_DIR="/etc/zaiq-router"
+
+run_custom() {
+    hook="$CUSTOM_DIR/$1"
+    [ -x "$hook" ] || return 1
+    "$hook"
+    return $?
+}
+
+find_service() {
+    for svc in \
+        /etc/init.d/zapret2 \
+        /etc/init.d/zapret \
+        /opt/etc/init.d/S99zapret2 \
+        /opt/etc/init.d/S99zapret; do
+        if [ -x "$svc" ]; then
+            echo "$svc"
+            return 0
+        fi
+    done
+    return 1
+}
+
+is_running() {
+    if command -v pidof >/dev/null 2>&1; then
+        pidof nfqws2 >/dev/null 2>&1 && return 0
+        pidof nfqws >/dev/null 2>&1 && return 0
+        pidof winws2 >/dev/null 2>&1 && return 0
+    fi
+    if command -v pgrep >/dev/null 2>&1; then
+        pgrep -f 'nfqws2|nfqws|winws2' >/dev/null 2>&1 && return 0
+    fi
+    return 1
+}
+
+case "${1:-}" in
+    enable)
+        if run_custom "enable"; then
+            exit 0
+        fi
+        svc="$(find_service)" || { echo "zapret service not found" >&2; exit 1; }
+        "$svc" restart >/dev/null 2>&1 || "$svc" start >/dev/null 2>&1 || "$svc" reload >/dev/null 2>&1
+        if is_running; then
+            echo "enabled"
+            exit 0
+        fi
+        echo "failed to start zapret" >&2
+        exit 1
+        ;;
+    disable)
+        if run_custom "disable"; then
+            exit 0
+        fi
+        svc="$(find_service)" || { echo "zapret service not found" >&2; exit 1; }
+        "$svc" stop >/dev/null 2>&1
+        echo "disabled"
+        exit 0
+        ;;
+    status)
+        if [ -x "$CUSTOM_DIR/status" ]; then
+            "$CUSTOM_DIR/status"
+            exit $?
+        fi
+        if is_running; then
+            echo "enabled"
+        else
+            echo "disabled"
+        fi
+        exit 0
+        ;;
+    *)
+        echo "usage: $0 enable|disable|status" >&2
+        exit 2
+        ;;
+esac

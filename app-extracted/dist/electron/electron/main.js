@@ -1,0 +1,961 @@
+"use strict";
+var __importDefault = (this && this.__importDefault) || function (mod) {
+    return (mod && mod.__esModule) ? mod : { "default": mod };
+};
+Object.defineProperty(exports, "__esModule", { value: true });
+const electron_1 = require("electron");
+const node_child_process_1 = require("node:child_process");
+const node_fs_1 = require("node:fs");
+const node_path_1 = __importDefault(require("node:path"));
+const node_util_1 = require("node:util");
+const ipcChannels_1 = require("./ipcChannels");
+const config_1 = require("./config");
+const autoReaction_1 = require("./services/autoReaction");
+const autoBypass_1 = require("./services/autoBypass");
+const routerManager_1 = require("./services/routerManager");
+const tgwsProxyManager_1 = require("./services/tgwsProxyManager");
+const healthCheck_1 = require("./services/healthCheck");
+const healthHistory_1 = require("./services/healthHistory");
+const listManager_1 = require("./services/listManager");
+const processManager_1 = require("./services/processManager");
+const profileStore_1 = require("./services/profileStore");
+const settingsStore_1 = require("./services/settingsStore");
+const snapshotManager_1 = require("./services/snapshotManager");
+const strategyTester_1 = require("./services/strategyTester");
+const execFileAsync = (0, node_util_1.promisify)(node_child_process_1.execFile);
+let mainWindow = null;
+let tray = null;
+let servicesRef = null;
+let emergencyHotkeyLabel = "не зарегистрирована";
+let quitting = false;
+let shutdownStarted = false;
+let adminCache = null;
+let lastEngineState = "stopped";
+let trayIconActive = null;
+let trayBusy = false;
+function resolveProjectRoot() {
+    if (electron_1.app.isPackaged)
+        return process.resourcesPath;
+    // dist/electron/electron/main.js -> корень проекта
+    return node_path_1.default.resolve(__dirname, "..", "..", "..");
+}
+function resolveAppVersion(projectRoot) {
+    try {
+        const raw = (0, node_fs_1.readFileSync)(node_path_1.default.join(projectRoot, "package.json"), "utf8");
+        const parsed = JSON.parse(raw);
+        if (typeof parsed === "object" &&
+            parsed !== null &&
+            "version" in parsed &&
+            typeof parsed.version === "string" &&
+            parsed.version.length > 0) {
+            return parsed.version;
+        }
+    }
+    catch {
+        // В упакованной сборке package.json лежит внутри asar — используем версию Electron.
+    }
+    return electron_1.app.getVersion();
+}
+function iconPath(projectRoot) {
+    return node_path_1.default.join(projectRoot, "assets", "icon.png");
+}
+function trayIconPath(projectRoot, active = true) {
+    if (!active) {
+        const off = node_path_1.default.join(projectRoot, "assets", "tray-off.png");
+        if ((0, node_fs_1.existsSync)(off))
+            return off;
+    }
+    const png = node_path_1.default.join(projectRoot, "assets", "tray.png");
+    return (0, node_fs_1.existsSync)(png) ? png : node_path_1.default.join(projectRoot, "assets", "icon.png");
+}
+function loadTrayImage(projectRoot, active) {
+    const file = trayIconPath(projectRoot, active);
+    return (0, node_fs_1.existsSync)(file)
+        ? electron_1.nativeImage.createFromPath(file).resize({ width: 16, height: 16 })
+        : electron_1.nativeImage.createEmpty();
+}
+function formatClock(iso) {
+    if (iso === null)
+        return "";
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime()))
+        return "";
+    return date.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+}
+function applyAutoStart(enabled) {
+    if (process.platform !== "win32" && process.platform !== "darwin")
+        return;
+    if (electron_1.app.isPackaged) {
+        electron_1.app.setLoginItemSettings({ openAtLogin: enabled });
+        return;
+    }
+    const script = node_path_1.default.resolve(process.argv[1] ?? node_path_1.default.join("dist", "electron", "electron", "main.js"));
+    electron_1.app.setLoginItemSettings({
+        openAtLogin: enabled,
+        path: process.execPath,
+        args: [script],
+    });
+}
+function sendToWindows(channel, payload) {
+    for (const window of electron_1.BrowserWindow.getAllWindows()) {
+        if (!window.isDestroyed())
+            window.webContents.send(channel, payload);
+    }
+}
+function showNotification(projectRoot, title, body) {
+    if (!electron_1.Notification.isSupported())
+        return;
+    const icon = iconPath(projectRoot);
+    const notification = new electron_1.Notification({
+        title,
+        body,
+        icon: (0, node_fs_1.existsSync)(icon) ? icon : undefined,
+    });
+    notification.show();
+}
+function statusLabel(status) {
+    switch (status.state) {
+        case "running":
+            return `Работает${status.profileName ? `: ${status.profileName}` : ""}`;
+        case "starting":
+            return "Запуск…";
+        case "stopping":
+            return "Остановка…";
+        case "error":
+            return "Ошибка";
+        case "stopped":
+        default:
+            return "Остановлен";
+    }
+}
+function createMainWindow(services) {
+    const window = new electron_1.BrowserWindow({
+        width: 1200,
+        height: 800,
+        minWidth: 1000,
+        minHeight: 680,
+        frame: false,
+        show: false,
+        title: "PhantomZaiq",
+        backgroundColor: "#0B0616",
+        icon: (0, node_fs_1.existsSync)(iconPath(services.projectRoot)) ? iconPath(services.projectRoot) : undefined,
+        webPreferences: {
+            preload: node_path_1.default.join(__dirname, "preload.js"),
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: false,
+        },
+    });
+    window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    window.once("ready-to-show", () => {
+        window.show();
+    });
+    window.on("close", (event) => {
+        if (!quitting && services.store.get().closeToTray) {
+            event.preventDefault();
+            window.hide();
+        }
+    });
+    window.on("minimize", () => {
+        if (services.store.get().minimizeToTray)
+            window.hide();
+    });
+    window.on("closed", () => {
+        if (mainWindow === window)
+            mainWindow = null;
+    });
+    const devServerUrl = process.env["VITE_DEV_SERVER_URL"];
+    if (devServerUrl) {
+        void window.loadURL(devServerUrl);
+    }
+    else {
+        void window.loadFile(node_path_1.default.join(__dirname, "..", "..", "renderer", "index.html"));
+    }
+    mainWindow = window;
+    return window;
+}
+function showMainWindow(services) {
+    if (mainWindow === null || mainWindow.isDestroyed()) {
+        createMainWindow(services);
+        return;
+    }
+    if (mainWindow.isMinimized())
+        mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+}
+function refreshTray(services) {
+    if (tray === null)
+        return;
+    const status = services.processManager.currentStatus();
+    const active = status.state === "running";
+    if (trayIconActive !== active) {
+        trayIconActive = active;
+        try {
+            tray.setImage(loadTrayImage(services.projectRoot, active));
+        }
+        catch {
+            // Значок не критичен — оставляем прежний.
+        }
+    }
+    tray.setToolTip(`PhantomZaiq — ${statusLabel(status)}`);
+    tray.setContextMenu(electron_1.Menu.buildFromTemplate(buildTrayMenu(services, status)));
+}
+async function persistSettings(services, patch) {
+    const saved = await services.store.save(patch);
+    if (patch.autoReaction !== undefined)
+        services.autoReaction.configure(saved.autoReaction);
+    if (patch.autoStart !== undefined)
+        applyAutoStart(saved.autoStart);
+    sendToWindows(ipcChannels_1.IpcChannels.settingsChangedEvent, saved);
+    refreshTray(services);
+    return saved;
+}
+async function refreshProfileCache(services) {
+    services.profileList = await services.profiles.list();
+    refreshTray(services);
+}
+async function switchProfileFromTray(services, profileId) {
+    try {
+        await persistSettings(services, { presetId: profileId });
+        const state = services.processManager.currentStatus().state;
+        if (state === "running" || state === "starting") {
+            await services.processManager.start(profileId);
+        }
+        const profile = services.profileList.find((item) => item.id === profileId);
+        showNotification(services.projectRoot, "PhantomZaiq", `Профиль маршрутизации: ${profile?.name ?? profileId}`);
+    }
+    catch (error) {
+        services.processManager.log("error", `Не удалось переключить профиль: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    finally {
+        refreshTray(services);
+    }
+}
+function sendTrayCommand(services, command) {
+    const existed = mainWindow !== null && !mainWindow.isDestroyed();
+    showMainWindow(services);
+    const window = mainWindow;
+    if (window === null || window.isDestroyed())
+        return;
+    if (existed && !window.webContents.isLoading()) {
+        window.webContents.send(ipcChannels_1.IpcChannels.trayCommandEvent, command);
+    }
+    else {
+        window.webContents.once("did-finish-load", () => {
+            window.webContents.send(ipcChannels_1.IpcChannels.trayCommandEvent, command);
+        });
+    }
+}
+async function runTrayAction(services, action) {
+    if (trayBusy)
+        return;
+    trayBusy = true;
+    try {
+        await action();
+    }
+    catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        services.processManager.log("error", message);
+        showNotification(services.projectRoot, "PhantomZaiq", message);
+    }
+    finally {
+        trayBusy = false;
+        refreshTray(services);
+    }
+}
+async function checkFromTray(services) {
+    const report = await services.healthCheck.check((0, config_1.loadTargets)(services.projectRoot), {
+        timeoutMs: services.store.get().healthTimeoutMs,
+    });
+    services.healthHistory.record(report, "manual");
+    const failed = report.results
+        .filter((result) => result.status !== "ok")
+        .map((result) => result.category);
+    const uniqueFailed = [...new Set(failed)];
+    showNotification(services.projectRoot, `Доступно ${report.passed} из ${report.total}`, uniqueFailed.length === 0
+        ? "Все сервисы отвечают"
+        : `Не отвечают: ${uniqueFailed.slice(0, 5).join(", ")}`);
+}
+function buildTrayMenu(services, status) {
+    const settings = services.store.get();
+    const isRunning = status.state === "running" || status.state === "starting";
+    const toProfileItem = (profile) => ({
+        label: profile.name,
+        type: "radio",
+        checked: settings.presetId === profile.id,
+        click: () => {
+            void switchProfileFromTray(services, profile.id);
+        },
+    });
+    const own = services.profileList.filter((profile) => !profile.builtin);
+    const builtin = services.profileList.filter((profile) => profile.builtin);
+    const profileItems = [];
+    if (own.length > 0) {
+        profileItems.push({ label: "Мои профили", enabled: false }, ...own.map(toProfileItem));
+        if (builtin.length > 0)
+            profileItems.push({ type: "separator" });
+    }
+    if (builtin.length > 0) {
+        profileItems.push({ label: "Встроенные", enabled: false }, ...builtin.map(toProfileItem));
+    }
+    if (profileItems.length === 0)
+        profileItems.push({ label: "Профили не найдены", enabled: false });
+    const current = services.profileList.find((profile) => profile.id === settings.presetId);
+    const since = status.state === "running" ? formatClock(status.startedAt) : "";
+    const statusLine = `${statusLabel(status)}${since ? ` · с ${since}` : ""}`;
+    return [
+        { label: statusLine, enabled: false },
+        { label: `Профиль: ${current?.name ?? settings.presetId}`, enabled: false },
+        { type: "separator" },
+        {
+            label: isRunning ? "Выключить" : "Включить",
+            enabled: !trayBusy && status.state !== "stopping",
+            click: () => {
+                void runTrayAction(services, async () => {
+                    if (isRunning)
+                        await services.processManager.stop();
+                    else
+                        await services.processManager.start(settings.presetId);
+                });
+            },
+        },
+        {
+            label: "Перезапустить",
+            enabled: !trayBusy && status.state === "running",
+            click: () => {
+                void runTrayAction(services, async () => {
+                    await services.processManager.start(settings.presetId);
+                });
+            },
+        },
+        { label: "Профиль", submenu: profileItems },
+        { type: "separator" },
+        {
+            label: "Проверить доступность",
+            enabled: !trayBusy,
+            click: () => {
+                void runTrayAction(services, () => checkFromTray(services));
+            },
+        },
+        {
+            label: "Аварийная очистка драйвера",
+            enabled: !trayBusy,
+            click: () => {
+                void runTrayAction(services, async () => {
+                    const result = await services.processManager.cleanup();
+                    showNotification(services.projectRoot, "PhantomZaiq", result.actions.length > 0 ? result.actions.join("; ") : "Очистка выполнена");
+                });
+            },
+        },
+        { type: "separator" },
+        { label: "Открыть PhantomZaiq", click: () => showMainWindow(services) },
+        {
+            label: "Перейти",
+            submenu: [
+                { label: "Главная", click: () => sendTrayCommand(services, "open-page:dashboard") },
+                { label: "Профили", click: () => sendTrayCommand(services, "open-page:profiles") },
+                { label: "Списки", click: () => sendTrayCommand(services, "open-page:lists") },
+                { label: "Система", click: () => sendTrayCommand(services, "open-page:system") },
+            ],
+        },
+        { type: "separator" },
+        {
+            label: "Выход",
+            click: () => {
+                quitting = true;
+                electron_1.app.quit();
+            },
+        },
+    ];
+}
+function createTray(services) {
+    try {
+        const active = services.processManager.currentStatus().state === "running";
+        trayIconActive = active;
+        tray = new electron_1.Tray(loadTrayImage(services.projectRoot, active));
+    }
+    catch (error) {
+        services.processManager.log("warn", `Не удалось создать значок трея: ${error instanceof Error ? error.message : String(error)}`);
+        return;
+    }
+    tray.on("click", () => showMainWindow(services));
+    tray.on("double-click", () => showMainWindow(services));
+    refreshTray(services);
+}
+function createDesktopShortcut(services) {
+    const shortcutPath = node_path_1.default.join(electron_1.app.getPath("desktop"), "PhantomZaiq.lnk");
+    const ico = node_path_1.default.join(services.projectRoot, "assets", "icon.ico");
+    const icon = (0, node_fs_1.existsSync)(ico) ? ico : iconPath(services.projectRoot);
+    if (!(0, node_fs_1.existsSync)(icon))
+        throw new Error("Не найдена иконка приложения");
+    const script = node_path_1.default.resolve(process.argv[1] ?? node_path_1.default.join("dist", "electron", "electron", "main.js"));
+    const target = process.execPath;
+    const args = electron_1.app.isPackaged ? "" : `"${script}"`;
+    const cwd = electron_1.app.isPackaged ? node_path_1.default.dirname(process.execPath) : services.projectRoot;
+    const created = electron_1.shell.writeShortcutLink(shortcutPath, "create", {
+        target,
+        args,
+        cwd,
+        description: "PhantomZaiq — менеджер сетевых профилей (форк Zaiq, разработчик JarzyUndead)",
+        icon,
+        iconIndex: 0,
+        appUserModelId: "com.phantomzaiq.app",
+    });
+    if (!created)
+        throw new Error("Не удалось создать ярлык на рабочем столе");
+    return { path: shortcutPath, exists: (0, node_fs_1.existsSync)(shortcutPath) };
+}
+function registerEmergencyHotkey(services) {
+    const candidates = [
+        { accelerator: "Control+Alt+Z", label: "Ctrl + Alt + Z" },
+        { accelerator: "Control+Shift+Z", label: "Ctrl + Shift + Z" },
+        { accelerator: "Control+Alt+Shift+Z", label: "Ctrl + Alt + Shift + Z" },
+    ];
+    const action = () => {
+        const status = services.processManager.currentStatus();
+        const active = status.state === "running" || status.state === "starting";
+        if (!active) {
+            showNotification(services.projectRoot, "PhantomZaiq", "Сетевой движок уже остановлен");
+            return;
+        }
+        void services.processManager.stop().then(() => {
+            showNotification(services.projectRoot, "PhantomZaiq", "Аварийная остановка: сетевой движок остановлен");
+            refreshTray(services);
+        });
+    };
+    for (const candidate of candidates) {
+        if (electron_1.globalShortcut.register(candidate.accelerator, action)) {
+            emergencyHotkeyLabel = candidate.label;
+            return;
+        }
+    }
+    emergencyHotkeyLabel = "не зарегистрирована";
+    services.processManager.log("warn", "Аварийная горячая клавиша недоступна: все варианты заняты другими приложениями");
+}
+async function isAdmin() {
+    if (adminCache !== null)
+        return adminCache;
+    if (process.platform !== "win32") {
+        adminCache = false;
+        return adminCache;
+    }
+    try {
+        await execFileAsync("net", ["session"], { windowsHide: true });
+        adminCache = true;
+    }
+    catch {
+        adminCache = false;
+    }
+    return adminCache;
+}
+function isRecord(value) {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function requireString(value, what) {
+    if (typeof value !== "string" || value.length === 0) {
+        throw new Error(`${what} должен быть непустой строкой`);
+    }
+    return value;
+}
+function parseAutoReactionPatch(value) {
+    if (!isRecord(value))
+        throw new Error("Некорректные настройки авто-реакции");
+    const patch = {};
+    if (typeof value["enabled"] === "boolean")
+        patch.enabled = value["enabled"];
+    if (typeof value["intervalMs"] === "number")
+        patch.intervalMs = value["intervalMs"];
+    if (typeof value["failureThreshold"] === "number") {
+        patch.failureThreshold = value["failureThreshold"];
+    }
+    if (value["action"] === "notify" ||
+        value["action"] === "restart" ||
+        value["action"] === "restart-and-notify") {
+        patch.action = value["action"];
+    }
+    if (typeof value["cooldownMs"] === "number")
+        patch.cooldownMs = value["cooldownMs"];
+    return patch;
+}
+function parseSettingsPatch(value) {
+    if (!isRecord(value))
+        throw new Error("Некорректные настройки");
+    const patch = {};
+    if (typeof value["presetId"] === "string" && value["presetId"].length > 0) {
+        patch.presetId = value["presetId"];
+    }
+    if (typeof value["minimizeToTray"] === "boolean") {
+        patch.minimizeToTray = value["minimizeToTray"];
+    }
+    if (typeof value["closeToTray"] === "boolean")
+        patch.closeToTray = value["closeToTray"];
+    if (typeof value["autoStart"] === "boolean")
+        patch.autoStart = value["autoStart"];
+    if (typeof value["autoStartEngine"] === "boolean") {
+        patch.autoStartEngine = value["autoStartEngine"];
+    }
+    if (typeof value["healthTimeoutMs"] === "number") {
+        patch.healthTimeoutMs = value["healthTimeoutMs"];
+    }
+    if (value["autoReaction"] !== undefined) {
+        patch.autoReaction = parseAutoReactionPatch(value["autoReaction"]);
+    }
+    return patch;
+}
+function parseHealthOptions(value) {
+    if (value === undefined)
+        return {};
+    if (!isRecord(value))
+        throw new Error("Некорректные параметры проверки");
+    const options = {};
+    if (typeof value["timeoutMs"] === "number")
+        options.timeoutMs = value["timeoutMs"];
+    if (typeof value["concurrency"] === "number")
+        options.concurrency = value["concurrency"];
+    if (Array.isArray(value["targetKeys"])) {
+        options.targetKeys = value["targetKeys"].filter((key) => typeof key === "string");
+    }
+    return options;
+}
+function assertListId(value, listManager) {
+    const id = requireString(value, "Идентификатор списка");
+    if (!listManager.isListId(id))
+        throw new Error(`Неизвестный список: ${id}`);
+    return id;
+}
+function parseAppFolder(value) {
+    if (value === "project" || value === "engine" || value === "lists" || value === "core") {
+        return value;
+    }
+    throw new Error("Неизвестная папка");
+}
+function parseProfilePatch(value) {
+    if (!isRecord(value))
+        throw new Error("Некорректные данные профиля");
+    const patch = {};
+    if (typeof value["name"] === "string")
+        patch.name = value["name"];
+    if (typeof value["description"] === "string")
+        patch.description = value["description"];
+    if (typeof value["basePresetId"] === "string")
+        patch.basePresetId = value["basePresetId"];
+    if (Array.isArray(value["enabledProfiles"])) {
+        patch.enabledProfiles = value["enabledProfiles"].filter((name) => typeof name === "string");
+    }
+    return patch;
+}
+function parseStrategyOptions(value) {
+    if (value === undefined)
+        return {};
+    if (!isRecord(value))
+        throw new Error("Некорректные параметры автоподбора");
+    const options = {};
+    if (typeof value["timeoutMs"] === "number")
+        options.timeoutMs = value["timeoutMs"];
+    if (typeof value["settleMs"] === "number")
+        options.settleMs = value["settleMs"];
+    if (Array.isArray(value["targetKeys"])) {
+        options.targetKeys = value["targetKeys"].filter((key) => typeof key === "string");
+    }
+    return options;
+}
+function getSenderWindow(event) {
+    return electron_1.BrowserWindow.fromWebContents(event.sender);
+}
+function registerIpc(services) {
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.appInfo, async () => {
+        const executable = node_path_1.default.join(services.projectRoot, "runtime", "bin", "zaiq-engine.exe");
+        const presetsFile = node_path_1.default.join(services.projectRoot, "config", "presets.json");
+        const targetsFile = node_path_1.default.join(services.projectRoot, "config", "targets.json");
+        return {
+            name: "PhantomZaiq",
+            version: resolveAppVersion(services.projectRoot),
+            author: "JarzyUndead",
+            github: "https://github.com/JarzyUndead",
+            originalAuthor: "Andrey Morozov (andmz)",
+            originalProject: "Zaiq",
+            fork: true,
+            platform: process.platform,
+            isAdmin: await isAdmin(),
+            projectRoot: services.projectRoot,
+            engineDir: node_path_1.default.join(services.projectRoot, "runtime"),
+            isPackaged: electron_1.app.isPackaged,
+            engineReady: (0, node_fs_1.existsSync)(executable) && (0, node_fs_1.existsSync)(presetsFile) && (0, node_fs_1.existsSync)(targetsFile),
+            emergencyHotkey: emergencyHotkeyLabel,
+        };
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.appOpenFolder, async (_event, rawFolder) => {
+        const folder = parseAppFolder(rawFolder);
+        const target = folder === "project"
+            ? services.projectRoot
+            : folder === "engine"
+                ? node_path_1.default.join(services.projectRoot, "runtime")
+                : folder === "lists"
+                    ? node_path_1.default.join(services.projectRoot, "runtime", "lists")
+                    : node_path_1.default.join(services.projectRoot, "core");
+        const problem = await electron_1.shell.openPath(target);
+        if (problem)
+            throw new Error(problem);
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.appOpenExternal, async (_event, rawUrl) => {
+        if (typeof rawUrl !== "string" || rawUrl.length > 2048) {
+            throw new Error("Некорректная ссылка");
+        }
+        let parsed;
+        try {
+            parsed = new URL(rawUrl);
+        }
+        catch {
+            throw new Error("Некорректная ссылка");
+        }
+        const allowedHosts = new Set(["t.me", "telegram.me", "telegram.org", "github.com", "www.github.com"]);
+        if (parsed.protocol !== "https:" || !allowedHosts.has(parsed.hostname)) {
+            throw new Error("Ссылка недоступна для открытия");
+        }
+        await electron_1.shell.openExternal(parsed.toString());
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.appCreateShortcut, () => {
+        const shortcut = createDesktopShortcut(services);
+        services.processManager.log("info", `Ярлык создан: ${shortcut.path}`);
+        return shortcut;
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.windowMinimize, (event) => {
+        getSenderWindow(event)?.minimize();
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.windowToggleMaximize, (event) => {
+        const window = getSenderWindow(event);
+        if (window === null)
+            return false;
+        if (window.isMaximized())
+            window.unmaximize();
+        else
+            window.maximize();
+        return window.isMaximized();
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.windowHide, (event) => {
+        getSenderWindow(event)?.hide();
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.presetsList, () => (0, config_1.loadPresets)(services.projectRoot));
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.targetsList, () => (0, config_1.loadTargets)(services.projectRoot));
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.settingsGet, () => services.store.get());
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.settingsSave, async (_event, rawPatch) => {
+        const patch = parseSettingsPatch(rawPatch);
+        if (patch.presetId !== undefined && !(await services.profiles.has(patch.presetId))) {
+            throw new Error(`Профиль не найден: ${patch.presetId}`);
+        }
+        return persistSettings(services, patch);
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.processStart, async (_event, rawProfileId) => {
+        const profileId = requireString(rawProfileId, "Идентификатор профиля");
+        await services.profiles.resolve(profileId);
+        await persistSettings(services, { presetId: profileId });
+        return services.processManager.start(profileId);
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.processStop, () => {
+        return services.processManager.stop();
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.processStatus, () => {
+        return services.processManager.getStatus();
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.processCleanup, () => services.processManager.cleanup());
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.logsList, (_event, rawLimit) => {
+        const limit = typeof rawLimit === "number" ? rawLimit : undefined;
+        return services.processManager.getLogs(limit);
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.logsClear, () => {
+        services.processManager.clearLogs();
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.profilesList, () => services.profiles.list());
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.profilesClone, async (_event, rawId, rawName) => {
+        const id = requireString(rawId, "Идентификатор профиля");
+        const name = requireString(rawName, "Название профиля");
+        const created = await services.profiles.clone(id, name);
+        await refreshProfileCache(services);
+        return created;
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.profilesUpdate, async (_event, rawId, rawPatch) => {
+        const id = requireString(rawId, "Идентификатор профиля");
+        const updated = await services.profiles.update(id, parseProfilePatch(rawPatch));
+        await refreshProfileCache(services);
+        return updated;
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.profilesRemove, async (_event, rawId) => {
+        const id = requireString(rawId, "Идентификатор профиля");
+        if (services.store.get().presetId === id) {
+            throw new Error("Нельзя удалить профиль, выбранный для запуска");
+        }
+        await services.profiles.remove(id);
+        await refreshProfileCache(services);
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.profilesTest, (_event, rawIds, rawOptions) => {
+        const ids = Array.isArray(rawIds)
+            ? rawIds.filter((id) => typeof id === "string")
+            : undefined;
+        return services.strategyTester.run(ids, parseStrategyOptions(rawOptions));
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.profilesTestCancel, () => {
+        services.strategyTester.cancel();
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.listsList, () => services.listManager.list());
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.listsRead, (_event, rawId) => {
+        return services.listManager.read(assertListId(rawId, services.listManager));
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.listsSaveUser, async (_event, rawId, rawContent) => {
+        const id = assertListId(rawId, services.listManager);
+        const content = typeof rawContent === "string" ? rawContent : "";
+        const result = await services.listManager.saveUser(id, content);
+        services.processManager.log("info", `Список «${result.info.title}» сохранён (${result.info.userEntries} записей)`);
+        return result;
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.listsAdd, async (_event, rawId, rawContent, rawOptions) => {
+        const id = assertListId(rawId, services.listManager);
+        const content = typeof rawContent === "string" ? rawContent : "";
+        const clear = isRecord(rawOptions) && rawOptions["clear"] === true;
+        const result = await services.listManager.add(id, content, { clear });
+        services.processManager.log("info", `Список «${result.info.title}»: добавлено ${result.added}, дублей ${result.duplicates}, отклонено ${result.invalid}`);
+        return result;
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.healthCheck, (_event, rawOptions) => {
+        const options = parseHealthOptions(rawOptions);
+        return services.healthCheck
+            .check((0, config_1.loadTargets)(services.projectRoot), options)
+            .then((report) => {
+            // В историю пишем только полные проверки, а не точечные.
+            if (options.targetKeys === undefined || options.targetKeys.length === 0) {
+                services.healthHistory.record(report, "manual");
+            }
+            return report;
+        });
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.historyList, () => services.healthHistory.list());
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.historyClear, async () => {
+        await services.healthHistory.clear();
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.healthCheckSite, (_event, rawHost, rawTimeout) => {
+        const host = requireString(rawHost, "Адрес для проверки");
+        const timeoutMs = typeof rawTimeout === "number" ? rawTimeout : undefined;
+        return services.healthCheck.checkSite(host, timeoutMs);
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.snapshotsList, () => services.snapshotManager.list());
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.snapshotsCreate, (_event, rawLabel) => {
+        const label = typeof rawLabel === "string" ? rawLabel : undefined;
+        return services.snapshotManager.create(label, services.store.get().presetId);
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.snapshotsApply, async (_event, rawId) => {
+        const id = requireString(rawId, "Идентификатор снапшота");
+        const result = await services.snapshotManager.apply(id);
+        services.processManager.log("info", `Снапшот ${id} восстановлен (${result.restored.length} файлов)`);
+        return result;
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.snapshotsRemove, async (_event, rawId) => {
+        const id = requireString(rawId, "Идентификатор снапшота");
+        await services.snapshotManager.remove(id);
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.autoReactionState, () => services.autoReaction.getState());
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.autoReactionConfigure, async (_event, rawPatch) => {
+        const patch = parseAutoReactionPatch(rawPatch);
+        const state = services.autoReaction.configure(patch);
+        await services.store.saveAutoReaction(state.settings);
+        return state;
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.autoReactionCheckNow, () => services.autoReaction.checkNow());
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.routerStatus, () => services.routerManager.getStatus());
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.routerTest, () => services.routerManager.getStatus({ force: true }));
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.routerToggle, (_event, desired) => {
+        const target = typeof desired === "boolean" ? desired : undefined;
+        return services.routerManager.toggle(target);
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.routerConfigGet, () => services.routerManager.getPublicConfig());
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.routerDetect, (_event, rawHost) => {
+        const host = typeof rawHost === "string" && rawHost.trim() ? rawHost.trim() : undefined;
+        return services.routerManager.detectRouter({ host });
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.routerConfigSave, async (_event, rawPatch) => {
+        const patch = isRecord(rawPatch) ? rawPatch : {};
+        const saved = await services.routerManager.configure(patch);
+        services.routerManager.getStatus({ force: true }).catch(() => undefined);
+        return saved;
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.tgwsStatus, () => services.tgws.getStatus());
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.tgwsToggle, (_event, desired) => services.tgws.toggle(typeof desired === "boolean" ? desired : undefined));
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.tgwsStart, () => services.tgws.start());
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.tgwsStop, () => services.tgws.stop());
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.tgwsLink, () => services.tgws.openTelegramLink());
+}
+async function bootstrap() {
+    const projectRoot = resolveProjectRoot();
+    const store = new settingsStore_1.SettingsStore({ projectRoot });
+    const settings = await store.load();
+    applyAutoStart(settings.autoStart);
+    const profiles = new profileStore_1.ProfileStore({ projectRoot });
+    const listManager = new listManager_1.ListManager({ projectRoot });
+    const processManager = new processManager_1.ProcessManager({
+        projectRoot,
+        profiles,
+        prepare: () => listManager.ensureUserFiles(),
+        onStatus: (status) => {
+            sendToWindows(ipcChannels_1.IpcChannels.processStatusEvent, status);
+            if (status.state === "running" && lastEngineState !== "running") {
+                servicesRef?.healthHistory.scheduleSoon();
+            }
+            lastEngineState = status.state;
+            if (servicesRef)
+                refreshTray(servicesRef);
+        },
+        onLog: (entry) => {
+            sendToWindows(ipcChannels_1.IpcChannels.logsEntryEvent, entry);
+        },
+    });
+    const healthCheck = new healthCheck_1.HealthCheck();
+    const snapshotManager = new snapshotManager_1.SnapshotManager({ projectRoot });
+    const autoReaction = new autoReaction_1.AutoReaction({
+        healthCheck,
+        processManager,
+        loadTargets: () => (0, config_1.loadTargets)(projectRoot),
+        getFallbackPresetId: () => store.get().presetId,
+        initialSettings: settings.autoReaction,
+        onAction: (message) => sendToWindows(ipcChannels_1.IpcChannels.autoReactionEvent, message),
+        notify: (title, body) => showNotification(projectRoot, title, body),
+        onLog: (level, message) => processManager.log(level, message),
+    });
+    const strategyTester = new strategyTester_1.StrategyTester({
+        processManager,
+        healthCheck,
+        profiles,
+        loadTargets: () => (0, config_1.loadTargets)(projectRoot),
+        onProgress: (progress) => sendToWindows(ipcChannels_1.IpcChannels.profilesTestProgress, progress),
+        onLog: (level, message) => processManager.log(level, message),
+    });
+    const healthHistory = new healthHistory_1.HealthHistory({
+        projectRoot,
+        runCheck: () => healthCheck.check((0, config_1.loadTargets)(projectRoot), { timeoutMs: store.get().healthTimeoutMs }),
+        getContext: () => {
+            const status = processManager.currentStatus();
+            return {
+                // Во время автоподбора движок перезапускается — такие замеры не пишем.
+                engineRunning: status.state === "running" && !strategyTester.isRunning(),
+                profileName: status.profileName,
+            };
+        },
+        onPoint: (point) => sendToWindows(ipcChannels_1.IpcChannels.historyPointEvent, point),
+        onLog: (level, message) => processManager.log(level, message),
+    });
+    await healthHistory.load();
+    healthHistory.start();
+    const autoBypass = new autoBypass_1.AutoBypass({
+        projectRoot,
+        processManager,
+        profiles,
+        healthCheck,
+        onLog: (level, message) => processManager.log(level, message),
+        onProfileSelected: async (profileId) => {
+            const saved = await store.save({ presetId: profileId });
+            sendToWindows(ipcChannels_1.IpcChannels.settingsChangedEvent, saved);
+            if (servicesRef)
+                refreshTray(servicesRef);
+        },
+    });
+    autoBypass.start();
+    const routerManager = new routerManager_1.RouterManager({
+        projectRoot,
+        onLog: (level, message) => processManager.log(level, message),
+        onStatus: (status) => sendToWindows(ipcChannels_1.IpcChannels.routerStatusEvent, status),
+    });
+    await routerManager.load();
+    const tgws = new tgwsProxyManager_1.TgWsProxyManager({
+        projectRoot,
+        onLog: (level, message) => processManager.log(level, message),
+        onStatus: (status) => sendToWindows(ipcChannels_1.IpcChannels.tgwsStatusEvent, status),
+        openExternal: (url) => electron_1.shell.openExternal(url),
+    });
+    const services = {
+        projectRoot,
+        store,
+        profiles,
+        profileList: [],
+        processManager,
+        listManager,
+        healthCheck,
+        snapshotManager,
+        autoReaction,
+        autoBypass,
+        routerManager,
+        tgws,
+        strategyTester,
+        healthHistory,
+    };
+    servicesRef = services;
+    services.profileList = await profiles.list();
+    registerIpc(services);
+    createMainWindow(services);
+    createTray(services);
+    registerEmergencyHotkey(services);
+    void tgws.autoStart().catch((error) => {
+        processManager.log("warn", `Telegram-прокси: автозапуск не удался — ${error instanceof Error ? error.message : String(error)}`);
+    });
+    if (settings.autoStartEngine) {
+        void processManager.start(settings.presetId).catch((error) => {
+            processManager.log("error", `Автозапуск профиля не удался: ${error instanceof Error ? error.message : String(error)}`);
+        });
+    }
+    electron_1.app.on("activate", () => {
+        if (electron_1.BrowserWindow.getAllWindows().length === 0)
+            createMainWindow(services);
+        else
+            showMainWindow(services);
+    });
+}
+const hasSingleInstanceLock = electron_1.app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) {
+    electron_1.app.quit();
+}
+else {
+    electron_1.app.setAppUserModelId("com.phantomzaiq.app");
+    electron_1.app.on("second-instance", () => {
+        if (servicesRef)
+            showMainWindow(servicesRef);
+    });
+    electron_1.app.on("window-all-closed", () => {
+        if (process.platform !== "darwin")
+            electron_1.app.quit();
+    });
+    electron_1.app.on("before-quit", (event) => {
+        quitting = true;
+        servicesRef?.autoReaction.stop();
+        servicesRef?.autoBypass.stop();
+        servicesRef?.healthHistory.stop();
+        if (shutdownStarted)
+            return;
+        const manager = servicesRef?.processManager;
+        const status = manager?.currentStatus();
+        const active = status !== undefined && (status.state === "running" || status.state === "starting");
+        const tgwsManager = servicesRef?.tgws;
+        if (active || tgwsManager !== undefined) {
+            shutdownStarted = true;
+            event.preventDefault();
+            const tasks = [];
+            if (active && manager !== undefined) {
+                tasks.push(manager.stop().catch(() => undefined));
+            }
+            if (tgwsManager !== undefined) {
+                tasks.push(tgwsManager.shutdown().catch(() => undefined));
+            }
+            Promise.allSettled(tasks).finally(() => {
+                electron_1.app.quit();
+            });
+        }
+    });
+    electron_1.app.on("will-quit", () => {
+        electron_1.globalShortcut.unregisterAll();
+        tray?.destroy();
+        tray = null;
+    });
+    void electron_1.app
+        .whenReady()
+        .then(bootstrap)
+        .catch((error) => {
+        console.error("PhantomZaiq: критическая ошибка запуска", error);
+        electron_1.app.quit();
+    });
+}

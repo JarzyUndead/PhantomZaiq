@@ -1,0 +1,442 @@
+"use strict";
+// Самопроверка форка без запуска движка (движок требует прав администратора).
+const assert = require("node:assert");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const FORK = path.join(__dirname, "..");
+const SRC = path.join(FORK, "app-extracted", "dist", "electron", "electron");
+const { loadPresets, findPreset } = require(path.join(SRC, "config.js"));
+const { ListManager } = require(path.join(SRC, "services", "listManager.js"));
+const { AutoBypass } = require(path.join(SRC, "services", "autoBypass.js"));
+const { ProcessManager } = require(path.join(SRC, "services", "processManager.js"));
+
+const resources = path.join(FORK, "resources");
+
+// 1. Пресеты
+const presets = loadPresets(resources);
+assert.strictEqual(presets.presets.length, 25, "должно быть 25 пресетов");
+const auto = findPreset(presets, "auto");
+assert.deepStrictEqual(auto.globalArgs.filter((a) => a.startsWith("--wf-tcp-in=")).length, 1);
+assert.deepStrictEqual(auto.globalArgs.filter((a) => a.startsWith("--wf-udp-in=")).length, 1);
+assert(auto.globalArgs.includes("--wf-tcp-out=1-65535"));
+assert(auto.globalArgs.includes("--wf-udp-out=1-65535"));
+for (const preset of presets.presets) {
+  const applist = preset.globalArgs.find((a) => a.startsWith("--applist=anticheat:"));
+  assert(applist, `${preset.id}: нет --applist=anticheat`);
+  for (const proc of ["EasyAntiCheat.exe", "BEService.exe", "vgc.exe", "PnkBstrA.exe", "GameGuard.des"]) {
+    assert(applist.split(":").slice(1).join(":").split(",").includes(proc), `${preset.id}: в анти-чит списке нет ${proc}`);
+  }
+  const gameTcp = preset.profiles.find((p) => p.name === "GameFilter TCP");
+  const gameUdp = preset.profiles.find((p) => p.name === "GameFilter UDP");
+  const anticheat = preset.profiles.find((p) => p.name === "Anti-Cheat (без вмешательства)");
+  assert(gameTcp && gameUdp && anticheat, `${preset.id}: нет игровых/анти-чит профилей`);
+  assert.strictEqual(anticheat.args.includes("--filter-applist=anticheat"), true, `${preset.id}: анти-чит профиль без фильтра`);
+  assert(anticheat.args.every((a) => !a.startsWith("--lua-desync")), `${preset.id}: анти-чит профиль не должен иметь desync`);
+  assert(preset.profiles.indexOf(anticheat) < preset.profiles.indexOf(gameTcp), `${preset.id}: анти-чит должен идти до игровых правил`);
+  assert(preset.profiles.indexOf(anticheat) < preset.profiles.indexOf(gameUdp), `${preset.id}: анти-чит должен идти до игровых правил`);
+  assert(gameTcp.args.includes("--filter-tcp=1024-65535"), `${preset.id}: GameFilter TCP порты`);
+  assert(gameUdp.args.includes("--filter-udp=1024-65535"), `${preset.id}: GameFilter UDP порты`);
+  assert(gameTcp.args.includes("--filter-app-status=known"), `${preset.id}: GameFilter TCP без фильтра процессов`);
+  assert(gameUdp.args.includes("--filter-app-status=known"), `${preset.id}: GameFilter UDP без фильтра процессов`);
+  assert(!gameTcp.args.some((a) => a.startsWith("--ipset=runtime/lists/ipset-all.txt")), `${preset.id}: GameFilter TCP всё ещё зависит от пустого ipset-all`);
+  assert(gameTcp.args.some((a) => a.includes("tcp_ts=-600000")), `${preset.id}: TCP fake без tcp_ts (анти-чит увидит фейк)`);
+  assert(gameUdp.args.some((a) => a.includes("badsum")), `${preset.id}: UDP fake без badsum (анти-чит увидит фейк)`);
+  if (preset.id !== "auto") {
+    for (const name of ["Domain TLS", "Domain Quic"]) {
+      const profile = preset.profiles.find((p) => p.name === name);
+      assert(profile, `${preset.id}: нет профиля ${name}`);
+      assert(profile.args.includes("--hostlist-auto=runtime/lists/list-auto.txt"), `${preset.id}/${name}: нет --hostlist-auto`);
+      assert(profile.args.some((a) => a.startsWith("--hostlist-auto-fail-threshold=")), `${preset.id}/${name}: нет fail-threshold`);
+    }
+    const hasTcpIn = preset.globalArgs.some((a) => a.startsWith("--wf-tcp-in="));
+    const hasUdpIn = preset.globalArgs.some((a) => a.startsWith("--wf-udp-in="));
+    assert(hasTcpIn && hasUdpIn, `${preset.id}: нет входящего перехвата`);
+  }
+  assert.deepStrictEqual(preset.args.slice(0, preset.globalArgs.length), preset.globalArgs, `${preset.id}: args не синхронизированы`);
+}
+const autoProfileNames = auto.profiles.map((p) => p.name);
+assert.strictEqual(new Set(autoProfileNames).size, autoProfileNames.length, "имена профилей auto уникальны");
+const autoTls = auto.profiles.find((p) => p.name === "Auto TLS");
+assert(autoTls.args.includes("--filter-tcp=*"));
+assert(autoTls.args.some((a) => a.startsWith("--hostlist-auto=")));
+assert(autoProfileNames.includes("Anti-Cheat (без вмешательства)"));
+assert(autoProfileNames.includes("GameFilter TCP"));
+assert(autoProfileNames.includes("GameFilter UDP"));
+assert(autoTls.args.includes("--hostlist=runtime/lists/list-popular.txt"));
+
+// 1a. Список популярных заблокированных доменов (Telegram / X)
+const popularPath = path.join(resources, "runtime", "lists", "list-popular.txt");
+assert(fs.existsSync(popularPath), "нет list-popular.txt");
+const popular = fs.readFileSync(popularPath, "utf8");
+for (const domain of ["telegram.org", "t.me", "telegram.me", "telegra.ph", "x.com", "twitter.com", "twimg.com", "t.co"]) {
+  assert(popular.split(/\r?\n/).includes(domain), `в list-popular.txt нет ${domain}`);
+}
+for (const preset of presets.presets) {
+  const tlsProfile = preset.profiles.find((p) => p.name === "Domain TLS") ?? preset.profiles.find((p) => p.name === "Auto TLS");
+  assert(tlsProfile.args.includes("--hostlist=runtime/lists/list-popular.txt"), `${preset.id}: Domain/Auto TLS без list-popular.txt`);
+}
+
+// 1c. Оптимизация: в упакованном node_modules нет неиспользуемых React/lucide (рендерер уже собран)
+const nmDir = path.join(FORK, "app-extracted", "node_modules");
+for (const unused of ["react", "react-dom", "lucide-react", "scheduler"]) {
+  assert(!fs.existsSync(path.join(nmDir, unused)), `лишний пакет node_modules/${unused} не удалён`);
+}
+assert(fs.existsSync(path.join(nmDir, "ssh2")), "ssh2 должен остаться");
+
+// 1b. Новый движок (v1.0.9) с поддержкой process-фильтров
+const enginePath = path.join(resources, "runtime", "bin", "zaiq-engine.exe");
+const engineStrings = fs.readFileSync(enginePath).toString("latin1");
+for (const marker of ["--applist", "--filter-applist", "--filter-app-status", "--hostlist-auto", "v1.0.9"]) {
+  assert(engineStrings.includes(marker), `в zaiq-engine.exe нет ${marker}`);
+}
+
+// 2. Абсолютизация путей движком
+const manager = new ProcessManager({
+  projectRoot: resources,
+  profiles: { resolve: async () => { throw new Error("unused"); } },
+  onStatus: () => {},
+  onLog: () => {},
+});
+const builtArgs = auto.globalArgs.concat(auto.profiles.flatMap((p) => p.args));
+const absArgs = builtArgs.map((a) => manager.absolutize(a));
+const autoArg = absArgs.find((a) => a.startsWith("--hostlist-auto="));
+assert.strictEqual(autoArg, `--hostlist-auto=${path.join(resources, "runtime", "lists", "list-auto.txt")}`);
+assert(!absArgs.some((a) => /=(?:@)?runtime[\\/]/.test(a)), "остались относительные runtime-пути");
+
+// 3. ListManager: авто-файл создаётся непустым и не затирает домены
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "zaiq-test-"));
+const listsDir = path.join(tmp, "runtime", "lists");
+fs.mkdirSync(listsDir, { recursive: true });
+fs.writeFileSync(path.join(listsDir, "list-main-user.txt"), "example.com\n", "utf8");
+fs.writeFileSync(path.join(listsDir, "list-exclude-user.txt"), "example.org\n", "utf8");
+fs.writeFileSync(path.join(listsDir, "ipset-exclude-user.txt"), "203.0.113.113/32\n", "utf8");
+const lm = new ListManager({ projectRoot: tmp });
+const autoPath = path.join(listsDir, "list-auto.txt");
+assert(fs.statSync(autoPath).size > 0, "list-auto.txt должен быть непустым");
+assert.strictEqual(fs.readFileSync(autoPath, "utf8"), "# PhantomZaiq: автоматически добавленные домены (файл ведёт сетевой движок)\n");
+fs.writeFileSync(autoPath, "# header\nblocked.example\n", "utf8");
+lm.ensureUserFiles();
+assert(fs.readFileSync(autoPath, "utf8").includes("blocked.example"), "ensureUserFiles не должен затирать выученные домены");
+(async () => {
+  const listInfo = await lm.list();
+  const autoInfo = listInfo.find((i) => i.id === "auto");
+  assert(autoInfo && autoInfo.fileName === "list-auto.txt" && autoInfo.editable === false);
+  const read = await lm.read("auto");
+  assert(read.text.includes("blocked.example"));
+
+  // 4. AutoBypass: новый домен -> проба -> автоподбор профиля
+  fs.writeFileSync(autoPath, "# header\n", "utf8");
+  const profiles = {
+    list: async () => [
+      { id: "origin", name: "Origin", builtin: true },
+      { id: "auto", name: "Авто-обход", builtin: true },
+      { id: "nimbus", name: "Nimbus", builtin: true },
+    ],
+  };
+  let state = { state: "running", profileId: "origin", profileName: "Origin" };
+  const started = [];
+  const pm = {
+    getStatus: async () => ({ ...state }),
+    start: async (id) => {
+      started.push(id);
+      const all = await profiles.list();
+      const p = all.find((x) => x.id === id);
+      state = { state: "running", profileId: id, profileName: p.name };
+      return { ...state };
+    },
+  };
+  const logs = [];
+  let selected = null;
+  let okProfile = "auto";
+  const hc = {
+    checkSite: async (host) => ({ status: state.profileId === okProfile ? "ok" : "fail", error: state.profileId === okProfile ? null : "timeout" }),
+  };
+  const bypass = new AutoBypass({
+    projectRoot: tmp,
+    processManager: pm,
+    profiles,
+    healthCheck: hc,
+    onLog: (level, msg) => logs.push(`${level}: ${msg}`),
+    onProfileSelected: async (id) => { selected = id; },
+    options: { startDelayMs: 5, settleMs: 5, probeTimeoutMs: 5, pollIntervalMs: 5 },
+  });
+  await bypass.tick(); // baseline
+  fs.appendFileSync(autoPath, "blocked.example\n", "utf8");
+  await bypass.tick();
+  await new Promise((r) => setTimeout(r, 150));
+  assert.deepStrictEqual(started, ["auto"], `ожидался перебор auto, получено ${JSON.stringify(started)}`);
+  assert.strictEqual(selected, "auto");
+  assert.strictEqual(bypass.getState().outcomes["blocked.example"].profileId, "auto");
+  assert(logs.some((l) => l.includes("подобрана рабочая стратегия")), "нет лога об успехе");
+
+  // 5. Случай: текущая стратегия сразу работает — движок не перезапускается
+  started.length = 0;
+  state = { state: "running", profileId: "origin", profileName: "Origin" };
+  okProfile = "origin";
+  fs.appendFileSync(autoPath, "working.example\n", "utf8");
+  await bypass.tick();
+  await new Promise((r) => setTimeout(r, 100));
+  assert.deepStrictEqual(started, [], "не должно быть перезапусков, если сайт уже открылся");
+  assert.strictEqual(bypass.getState().outcomes["working.example"].tuned, false);
+
+  // 6. Ни одна стратегия не подошла — возврат исходного профиля
+  started.length = 0;
+  selected = null;
+  state = { state: "running", profileId: "origin", profileName: "Origin" };
+  okProfile = "none";
+  fs.appendFileSync(autoPath, "dead.example\n", "utf8");
+  await bypass.tick();
+  await new Promise((r) => setTimeout(r, 150));
+  assert.deepStrictEqual(started, ["auto", "nimbus", "origin"], `ожидался перебор и возврат, получено ${JSON.stringify(started)}`);
+  assert.strictEqual(selected, null);
+  assert.strictEqual(bypass.getState().outcomes["dead.example"].failed, true);
+
+  bypass.stop();
+
+  // 7. RouterManager: конфиг, статус, переключение через SSH-клиент (мок)
+  const { RouterManager } = require(path.join(SRC, "services", "routerManager.js"));
+  const { EventEmitter } = require("node:events");
+  const routerDir = path.join(tmp, "core");
+  fs.mkdirSync(routerDir, { recursive: true });
+  let routerEnabled = false;
+  const executed = [];
+  const makeClient = () => {
+    const client = new EventEmitter();
+    client.end = () => {};
+    client.connect = () => {
+      setImmediate(() => client.emit("ready"));
+    };
+    client.exec = (command, cb) => {
+      executed.push(command);
+      const stream = new EventEmitter();
+      stream.stderr = new EventEmitter();
+      cb(null, stream);
+      let out = "";
+      let code = 0;
+      if (command === "/bin/status") {
+        out = routerEnabled ? "enabled\n" : "disabled\n";
+      } else if (command === "/bin/enable") {
+        routerEnabled = true;
+        out = "enabled\n";
+      } else if (command === "/bin/disable") {
+        routerEnabled = false;
+        out = "disabled\n";
+      } else {
+        code = 127;
+        stream.stderr.emit("data", Buffer.from("not found"));
+      }
+      setImmediate(() => {
+        if (out) stream.emit("data", Buffer.from(out));
+        stream.emit("close", code);
+      });
+    };
+    return client;
+  };
+  const routerLogs = [];
+  const routerStatuses = [];
+  const router = new RouterManager({
+    projectRoot: tmp,
+    createClient: makeClient,
+    onLog: (level, text) => routerLogs.push(`${level}: ${text}`),
+    onStatus: (s) => routerStatuses.push(s),
+  });
+  const initialRouterConfig = {
+    enabled: true,
+    host: "192.168.1.1",
+    port: 22,
+    username: "root",
+    password: "secret",
+    privateKeyPath: "",
+    passphrase: "",
+    connectTimeoutMs: 2000,
+    commandTimeoutMs: 5000,
+    enableCommand: "/bin/enable",
+    disableCommand: "/bin/disable",
+    statusCommand: "/bin/status",
+  };
+  fs.writeFileSync(path.join(routerDir, "router.json"), JSON.stringify(initialRouterConfig), "utf8");
+  const st1 = await router.getStatus({ force: true });
+  assert.strictEqual(st1.state, "ok");
+  assert.strictEqual(st1.bypassEnabled, false);
+  const toggled = await router.toggle();
+  assert.strictEqual(toggled.bypassEnabled, true);
+  assert(executed.includes("/bin/enable"));
+  const toggledOff = await router.toggle();
+  assert.strictEqual(toggledOff.bypassEnabled, false);
+  assert(executed.includes("/bin/disable"));
+  const pub = router.getPublicConfig();
+  assert.strictEqual(pub.password, "");
+  assert.strictEqual(pub.hasPassword, true);
+  await router.configure({ host: "10.0.0.1", port: 2222, password: "" });
+  assert.strictEqual(router.getConfig().host, "10.0.0.1");
+  assert.strictEqual(router.getConfig().port, 2222);
+  assert.strictEqual(router.getConfig().password, "secret", "пустой пароль из UI не должен затирать сохранённый");
+  const savedRouter = JSON.parse(fs.readFileSync(path.join(routerDir, "router.json"), "utf8"));
+  assert.strictEqual(savedRouter.host, "10.0.0.1");
+  assert(routerLogs.some((l) => l.includes("Роутер: обход включён")));
+  assert(routerStatuses.length >= 2);
+
+  // 8. Проверка реального SSH-подключения через ssh2 к локальному тестовому серверу
+  const crypto = require("node:crypto");
+  const { Server: SshServer } = require(path.join(FORK, "app-extracted", "node_modules", "ssh2"));
+  const { privateKey } = crypto.generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: "pkcs1", format: "pem" },
+    publicKeyEncoding: { type: "pkcs1", format: "pem" },
+  });
+  let sshState = false;
+  const sshServer = new SshServer({ hostKeys: [privateKey] }, (client) => {
+    client.on("authentication", (ctx) => {
+      if (ctx.method === "password" && ctx.username === "root" && ctx.password === "secret")
+        ctx.accept();
+      else
+        ctx.reject();
+    });
+    client.on("ready", () => {
+      client.on("session", (accept) => {
+        const session = accept();
+        session.on("exec", (acceptExec, _reject, info) => {
+          const stream = acceptExec();
+          const cmd = info.command;
+          let out = "";
+          let code = 0;
+          if (cmd === "/bin/status")
+            out = sshState ? "enabled\n" : "disabled\n";
+          else if (cmd === "/bin/enable") {
+            sshState = true;
+            out = "enabled\n";
+          } else if (cmd === "/bin/disable") {
+            sshState = false;
+            out = "disabled\n";
+          } else
+            code = 127;
+          stream.exit(code);
+          stream.end(out);
+        });
+      });
+    });
+  });
+  await new Promise((resolve) => sshServer.listen(0, "127.0.0.1", resolve));
+  const sshPort = sshServer.address().port;
+  fs.writeFileSync(path.join(routerDir, "router.json"), JSON.stringify({ ...initialRouterConfig, host: "127.0.0.1", port: sshPort }), "utf8");
+  const realRouter = new RouterManager({ projectRoot: tmp, onLog: () => {} });
+  const rs1 = await realRouter.getStatus({ force: true });
+  assert.strictEqual(rs1.state, "ok", `реальный SSH status: ${rs1.message}`);
+  assert.strictEqual(rs1.bypassEnabled, false);
+  const rt = await realRouter.toggle();
+  assert.strictEqual(rt.bypassEnabled, true, `реальный SSH toggle: ${rt.message}`);
+  assert.strictEqual(sshState, true);
+  const rt2 = await realRouter.toggle();
+  assert.strictEqual(rt2.bypassEnabled, false);
+  await new Promise((resolve) => sshServer.close(resolve));
+
+  // 8b. Определение роутера: TP-Link без SSH и с SSH
+  const http = require("node:http");
+  const net = require("node:net");
+  const fakeRouterPage = `<html><head><title>TP-Link</title></head><body><script>var modelName="Archer C5";</script>TP-Link Corporation Limited</body></html>`;
+  const webServer = http.createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(fakeRouterPage);
+  });
+  await new Promise((resolve) => webServer.listen(0, "127.0.0.1", resolve));
+  const webPort = webServer.address().port;
+  const detectNoSsh = await realRouter.detectRouter({ host: "127.0.0.1", httpPort: webPort, port: 1 });
+  assert.strictEqual(detectNoSsh.vendor, "TP-Link");
+  assert.strictEqual(detectNoSsh.model, "Archer C5");
+  assert.strictEqual(detectNoSsh.sshOpen, false);
+  assert.strictEqual(detectNoSsh.supported, false);
+  assert.strictEqual(detectNoSsh.capability, "web-only");
+  assert(detectNoSsh.reason.includes("TP-Link Archer C5"));
+  const bannerServer = net.createServer((socket) => {
+    socket.write("SSH-2.0-dropbear_2022.83\r\n");
+  });
+  await new Promise((resolve) => bannerServer.listen(0, "127.0.0.1", resolve));
+  const bannerPort = bannerServer.address().port;
+  const detectWithSsh = await realRouter.detectRouter({ host: "127.0.0.1", httpPort: webPort, port: bannerPort });
+  assert.strictEqual(detectWithSsh.sshOpen, true);
+  assert.strictEqual(detectWithSsh.supported, true);
+  assert.strictEqual(detectWithSsh.capability, "ssh");
+  assert(detectWithSsh.sshBanner.includes("dropbear"));
+  await new Promise((resolve) => bannerServer.close(resolve));
+  await new Promise((resolve) => webServer.close(resolve));
+
+  // 8c. Встроенный Telegram-прокси (TgWsProxy): настройки, ссылка, файлы
+  const { TgWsProxyManager } = require(path.join(SRC, "services", "tgwsProxyManager.js"));
+  const tg = new TgWsProxyManager({ projectRoot: tmp, onLog: () => {}, onStatus: () => {}, openExternal: async () => {} });
+  const tgState = await tg.load();
+  assert.strictEqual(tgState.enabled, true);
+  assert.strictEqual(tgState.port, 1443);
+  assert(/^[0-9a-f]{32}$/.test(tgState.secret), "секрет TgWsProxy должен быть 32 hex-символа");
+  await tg.ensureSetup();
+  const tgConfigFile = path.join(tmp, "tgws", "TgWsProxy_data", "config.json");
+  const tgConfig = JSON.parse(fs.readFileSync(tgConfigFile, "utf8"));
+  assert.strictEqual(tgConfig.port, 1443);
+  assert.strictEqual(tgConfig.host, "127.0.0.1");
+  assert.strictEqual(tgConfig.secret, tgState.secret);
+  assert.strictEqual(tgConfig.check_updates, false);
+  assert(fs.existsSync(path.join(tmp, "tgws", "TgWsProxy_data", ".first_run_done_mtproto")));
+  assert(fs.existsSync(path.join(tmp, "tgws", "TgWsProxy_data", ".ipv6_warned")));
+  const tgLink = tg.getLink();
+  assert.strictEqual(tgLink, `tg://proxy?server=127.0.0.1&port=1443&secret=dd${tgState.secret}`);
+  const tgStatus = await tg.getStatus();
+  assert(tgStatus.link.startsWith("tg://proxy?"));
+  assert.strictEqual(tgStatus.exePresent, false);
+  assert(fs.existsSync(path.join(resources, "tgws", "TgWsProxy.exe")), "в resources/tgws нет TgWsProxy.exe");
+  assert(fs.existsSync(path.join(resources, "tgws", "LICENSE.txt")), "нет лицензии TgWsProxy");
+
+  // 9. Проверка preload/main на наличие router-каналов
+  const mainSrc = fs.readFileSync(path.join(SRC, "main.js"), "utf8");
+  const preloadSrc = fs.readFileSync(path.join(SRC, "preload.js"), "utf8");
+  const channelsSrc = fs.readFileSync(path.join(SRC, "ipcChannels.js"), "utf8");
+  assert(preloadSrc.includes("injectRouterWidget"));
+  assert(preloadSrc.includes("zaiq-router-widget"));
+  assert(preloadSrc.includes("routerDetect"));
+  assert(preloadSrc.includes("tgws"));
+  assert(preloadSrc.includes("tg-pill"));
+  assert(mainSrc.includes("RouterManager"));
+  assert(mainSrc.includes("routerDetect"));
+  assert(mainSrc.includes("TgWsProxyManager"));
+  assert(mainSrc.includes("tgwsLink"));
+  assert(channelsSrc.includes("routerToggle"));
+  assert(channelsSrc.includes("routerDetect"));
+  assert(channelsSrc.includes("tgwsToggle"));
+
+  // 10. Ребрендинг PhantomZaiq
+  const pkg = JSON.parse(fs.readFileSync(path.join(FORK, "app-extracted", "package.json"), "utf8"));
+  assert.strictEqual(pkg.name, "phantomzaiq");
+  assert.strictEqual(pkg.productName, "PhantomZaiq");
+  assert.strictEqual(pkg.forkAuthor, "JarzyUndead");
+  assert.strictEqual(pkg.forkAuthorGithub, "https://github.com/JarzyUndead");
+  assert.strictEqual(pkg.originalAuthor, "Andrey Morozov (andmz)");
+  assert(mainSrc.includes('title: "PhantomZaiq"'));
+  assert(mainSrc.includes('name: "PhantomZaiq"'));
+  assert(mainSrc.includes('author: "JarzyUndead"'));
+  assert(mainSrc.includes('"github.com", "www.github.com"'));
+  assert(mainSrc.includes('com.phantomzaiq.app'));
+  const rendererJs = fs.readFileSync(path.join(FORK, "app-extracted", "dist", "renderer", "assets", "index-DwsBoaAj.js"), "utf8");
+  const rendererCss = fs.readFileSync(path.join(FORK, "app-extracted", "dist", "renderer", "assets", "index-BFHPd8ib.css"), "utf8");
+  const rendererHtml = fs.readFileSync(path.join(FORK, "app-extracted", "dist", "renderer", "index.html"), "utf8");
+  assert(rendererJs.includes("PhantomZaiq"));
+  assert(rendererJs.includes("JarzyUndead"));
+  assert(rendererJs.includes("https://github.com/JarzyUndead"));
+  assert(rendererJs.includes("Оригинал: Zaiq"));
+  assert(rendererJs.includes("github.com/JarzyUndead"));
+  assert(!rendererJs.includes("34d399") && !rendererJs.includes("6ee7b7") && !rendererJs.includes("b5ffd4") && !rendererJs.includes("04120a"));
+  assert(!rendererCss.includes("34d399") && !rendererCss.includes("00d294") && !rendererCss.includes("6ee7b7") && !rendererCss.includes("b5ffd4") && !rendererCss.includes("04120a"));
+  assert(rendererCss.includes("--color-zaiq-bg:#0b0616"));
+  assert(rendererCss.includes("--color-emerald-400:#a06be8"));
+  assert(rendererHtml.includes("<title>PhantomZaiq</title>"));
+  assert(preloadSrc.includes("#a06be8"));
+  const licenseText = fs.readFileSync(path.join(resources, "assets", "license.txt"), "utf8");
+  assert(licenseText.includes("PhantomZaiq — форк приложения Zaiq"));
+  assert(licenseText.includes("JarzyUndead"));
+  assert(licenseText.includes("Andrey Morozov (andmz)"));
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+  console.log("SELFTEST OK");
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
