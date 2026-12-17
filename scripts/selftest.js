@@ -436,7 +436,7 @@ assert(fs.readFileSync(autoPath, "utf8").includes("blocked.example"), "ensureUse
   const pkg = JSON.parse(fs.readFileSync(path.join(FORK, "app-extracted", "package.json"), "utf8"));
   assert.strictEqual(pkg.name, "phantomzaiq");
   assert.strictEqual(pkg.productName, "PhantomZaiq");
-  assert.strictEqual(pkg.version, "1.0.0");
+  assert.strictEqual(pkg.version, "1.1.0");
   assert.strictEqual(pkg.forkAuthor, "JarzyUndead");
   assert.strictEqual(pkg.forkAuthorGithub, "https://github.com/JarzyUndead");
   assert.strictEqual(pkg.originalAuthor, "Andrey Morozov (andmz)");
