@@ -74,7 +74,7 @@ class HealthCheck {
                 const request = node_https_1.default.request(url, {
                     method: "GET",
                     timeout: timeoutMs,
-                    headers: { "user-agent": "PhantomZaiq/0.4", accept: "*/*" },
+                    headers: { "user-agent": "PhantomZaiq/1.0", accept: "*/*" },
                 }, (response) => {
                     const latencyMs = Date.now() - started;
                     const httpStatus = response.statusCode ?? 0;

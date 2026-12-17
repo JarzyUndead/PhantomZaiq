@@ -48,7 +48,7 @@ function resolveAppVersion(projectRoot) {
             "version" in parsed &&
             typeof parsed.version === "string" &&
             parsed.version.length > 0) {
-            return parsed.version;
+            return parsed.version.replace(/\.0$/, "");
         }
     }
     catch {

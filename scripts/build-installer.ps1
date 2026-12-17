@@ -95,7 +95,7 @@ finally {
 }
 
 Write-Host "[6/6] Result:"
-$out = Join-Path $distDir "PhantomZaiq-Setup-0.4.0.exe"
+$out = Join-Path $distDir "PhantomZaiq-Setup-1.0.exe"
 if (-not (Test-Path $out)) { throw "Installer was not created: $out" }
 $item = Get-Item $out
 Write-Host ("{0} ({1:N1} MB)" -f $item.FullName, ($item.Length / 1MB))

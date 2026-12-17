@@ -61,8 +61,8 @@ PhantomZaiq сделан на базе оригинального Zaiq; ориг
    - `services/tgwsProxyManager.js` сам создаёт portable-конфиг `resources/tgws/TgWsProxy_data/config.json` (случайный secret, порт 1443, без окна первого запуска и проверки обновлений), запускает `TgWsProxy.exe --portable` при старте PhantomZaiq (по умолчанию включён), следит за процессом/портом, переключает по кнопке, останавливает при выходе из приложения и не трогает уже запущенный внешний экземпляр. При занятом порте автоматически берёт следующий свободный (1444…).
    - В «О приложении» добавлена строка об TgWsProxy и авторе Flowseal (MIT).
 
-8. **Красивый установщик `PhantomZaiq-Setup-0.4.0.exe`**
-   - Собран на NSIS 3.11 (MUI2, Unicode, LZMA-solid), файл: `zaiq-fork\dist\PhantomZaiq-Setup-0.4.0.exe` (~103 МБ), скрипт — `installer\installer.nsi`, сборка — `scripts\build-installer.ps1`.
+8. **Красивый установщик `PhantomZaiq-Setup-1.0.exe`**
+   - Собран на NSIS 3.11 (MUI2, Unicode, LZMA-solid), файл: `zaiq-fork\dist\PhantomZaiq-Setup-1.0.exe` (~103 МБ), скрипт — `installer\installer.nsi`, сборка — `scripts\build-installer.ps1`.
    - Фиолетовый стиль PhantomZaiq: иконка-призрак, фиолетовые welcome/header BMP, приветствие с упоминанием JarzyUndead (github.com/JarzyUndead) и оригинала Zaiq — Andrey Morozov (andmz), лицензия в RTF с сохранённой оригинальной лицензией.
    - Страницы: приветствие → лицензия → доп. параметры (ярлык на рабочем столе / в меню «Пуск», состав сборки) → выбор папки (по умолчанию `C:\Program Files\PhantomZaiq`) → установка → финиш с запуском и ссылкой на GitHub.
    - Установщик сохраняет пользовательские данные при обновлении (`settings.json`, `profiles.json`, `list-auto.txt`, `list-*-user.txt`, `ipset-exclude-user.txt`), создаёт ярлыки, запись в «Установка и удаление программ» и собственный деинсталлятор.

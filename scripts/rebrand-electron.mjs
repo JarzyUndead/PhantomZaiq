@@ -26,7 +26,7 @@ const pkgPath = path.join(ROOT, "package.json");
 const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
 pkg.name = "phantomzaiq";
 pkg.productName = "PhantomZaiq";
-pkg.version = "0.4.0";
+pkg.version = "1.0.0";
 pkg.author = "JarzyUndead (https://github.com/JarzyUndead) — форк Zaiq";
 pkg.description = "PhantomZaiq — форк Zaiq от JarzyUndead (https://github.com/JarzyUndead) на базе оригинального Zaiq Андрея Морозова (andmz): авто-обход сайтов и игр, управление роутером";
 pkg.forkAuthor = "JarzyUndead";
@@ -69,7 +69,7 @@ patchFile(path.join(EL, "services", "autoReaction.js"), [
   ['this.deps.notify("Zaiq: проблемы с сетью", message)', 'this.deps.notify("PhantomZaiq: проблемы с сетью", message)'],
 ]);
 patchFile(path.join(EL, "services", "healthCheck.js"), [
-  ['"user-agent": "Zaiq/0.1"', '"user-agent": "PhantomZaiq/0.4"'],
+  ['"user-agent": "Zaiq/0.1"', '"user-agent": "PhantomZaiq/1.0"'],
 ]);
 patchFile(path.join(EL, "services", "listManager.js"), [
   ['"# Zaiq: автоматически добавленные домены (файл ведёт сетевой движок)\\n"', '"# PhantomZaiq: автоматически добавленные домены (файл ведёт сетевой движок)\\n"'],

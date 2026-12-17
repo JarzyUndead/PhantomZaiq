@@ -5,20 +5,20 @@ ManifestDPIAware true
 RequestExecutionLevel admin
 SetCompressor /SOLID lzma
 Name "PhantomZaiq"
-OutFile "..\dist\PhantomZaiq-Setup-0.4.0.exe"
+OutFile "..\dist\PhantomZaiq-Setup-1.0.exe"
 InstallDir "$PROGRAMFILES64\PhantomZaiq"
 InstallDirRegKey HKLM "Software\PhantomZaiq" "Install_Dir"
 BrandingText "PhantomZaiq · форк Zaiq · JarzyUndead"
 ShowInstDetails nevershow
 ShowUninstDetails nevershow
 
-VIProductVersion "0.4.0.0"
+VIProductVersion "1.0.0.0"
 VIAddVersionKey "ProductName" "PhantomZaiq"
 VIAddVersionKey "FileDescription" "Установщик PhantomZaiq"
 VIAddVersionKey "CompanyName" "JarzyUndead (fork of Zaiq by Andrey Morozov / andmz)"
 VIAddVersionKey "LegalCopyright" "© 2026 Andrey Morozov (andmz) · форк PhantomZaiq © 2026 JarzyUndead"
-VIAddVersionKey "FileVersion" "0.4.0.0"
-VIAddVersionKey "ProductVersion" "0.4.0"
+VIAddVersionKey "FileVersion" "1.0.0.0"
+VIAddVersionKey "ProductVersion" "1.0"
 
 !include "MUI2.nsh"
 !include "nsDialogs.nsh"
@@ -131,7 +131,7 @@ Section "PhantomZaiq" SecMain
 
   WriteRegStr HKLM "Software\PhantomZaiq" "Install_Dir" "$INSTDIR"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhantomZaiq" "DisplayName" "PhantomZaiq"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhantomZaiq" "DisplayVersion" "0.4.0"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhantomZaiq" "DisplayVersion" "1.0"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhantomZaiq" "Publisher" "JarzyUndead (форк Zaiq; оригинал — Andrey Morozov / andmz)"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhantomZaiq" "DisplayIcon" "$INSTDIR\PhantomZaiq.ico"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhantomZaiq" "InstallLocation" "$INSTDIR"

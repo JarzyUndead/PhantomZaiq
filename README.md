@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/JarzyUndead/PhantomZaiq/releases/latest"><img src="https://img.shields.io/badge/version-0.4.0-a06be8?style=for-the-badge" alt="version" /></a>
+  <a href="https://github.com/JarzyUndead/PhantomZaiq/releases/latest"><img src="https://img.shields.io/badge/version-1.0-a06be8?style=for-the-badge" alt="version" /></a>
   <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-a06be8?style=for-the-badge&logo=windows11&logoColor=white" alt="Windows" />
   <a href="https://github.com/zaibat228"><img src="https://img.shields.io/badge/fork%20of-Zaiq-a06be8?style=for-the-badge" alt="fork of Zaiq" /></a>
   <img src="https://img.shields.io/badge/Telegram%20proxy-TgWsProxy%201.12.0-a06be8?style=for-the-badge&logo=telegram&logoColor=white" alt="TgWsProxy" />
@@ -28,13 +28,13 @@
 - 🛠 **Кнопка «Роутер»**: управление обходом на роутере по SSH, автоопределение модели роутера и проверка наличия SSH. Для OpenWrt/Entware — готовый помощник `zaiq-router`.
 - 🎨 **Фиолетовая тема и иконка-призрак**: полностью обновлённый интерфейс, иконки, установщик и страница «О приложении».
 - ⚡ **Оптимизация**: `app.asar` уменьшен с ~29 МБ до ~2.6 МБ, ускорен запуск и снижена фоновая нагрузка.
-- 📦 **Красивый установщик**: `PhantomZaiq-Setup-0.4.0.exe` в фиолетовом стиле (NSIS MUI2) с ярлыками, деинсталлятором и сохранением пользовательских списков при обновлении.
+- 📦 **Красивый установщик**: `PhantomZaiq-Setup-1.0.exe` в фиолетовом стиле (NSIS MUI2) с ярлыками, деинсталлятором и сохранением пользовательских списков при обновлении.
 
 ---
 
 ## 📥 Установка
 
-1. Скачайте **`PhantomZaiq-Setup-0.4.0.exe`** со страницы [**Releases**](https://github.com/JarzyUndead/PhantomZaiq/releases/latest).
+1. Скачайте **`PhantomZaiq-Setup-1.0.exe`** со страницы [**Releases**](https://github.com/JarzyUndead/PhantomZaiq/releases/latest).
 2. Запустите установщик, подтвердите UAC, примите лицензию и выберите папку установки (по умолчанию `C:\Program Files\PhantomZaiq`).
 3. Запустите **PhantomZaiq** от имени администратора.
 
@@ -102,7 +102,7 @@ cd ..
 # Проверка и упаковка app.asar + обновление установленной копии
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 
-# Сборка установщика PhantomZaiq-Setup-0.4.0.exe
+# Сборка установщика PhantomZaiq-Setup-1.0.exe
 powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 ```
 
