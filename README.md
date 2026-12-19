@@ -5,7 +5,7 @@
 <p align="center">
   <a href="docs/RELEASE_NOTES_v3.0.0.md"><img src="https://img.shields.io/badge/version-3.0.0-a06be8?style=for-the-badge" alt="version" /></a>
   <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-a06be8?style=for-the-badge&logo=windows11&logoColor=white" alt="Windows" />
-  <a href="https://github.com/zaibat228"><img src="https://img.shields.io/badge/fork%20of-Zaiq-a06be8?style=for-the-badge" alt="fork of Zaiq" /></a>
+  <a href="https://github.com/zaibat228/Zaiq"><img src="https://img.shields.io/badge/fork%20of-Zaiq-a06be8?style=for-the-badge" alt="fork of Zaiq" /></a>
   <img src="https://img.shields.io/badge/zapret2-v1.0.9-a06be8?style=for-the-badge" alt="zapret2" />
   <img src="https://img.shields.io/badge/Telegram%20proxy-TgWsProxy%201.12.0-a06be8?style=for-the-badge&logo=telegram&logoColor=white" alt="TgWsProxy" />
   <a href="https://github.com/JarzyUndead"><img src="https://img.shields.io/badge/author-JarzyUndead-a06be8?style=for-the-badge&logo=github&logoColor=white" alt="author" /></a>
@@ -18,7 +18,7 @@
 [**Скачать последнюю версию**](https://github.com/JarzyUndead/PhantomZaiq/releases/latest) · [Что нового в 3.0.0](docs/RELEASE_NOTES_v3.0.0.md) · [Changelog](docs/CHANGELOG.md) · [Техническая документация](docs/TECHNICAL.md) · [Участие](CONTRIBUTING.md)
 
 > **Разработчик форка:** [JarzyUndead](https://github.com/JarzyUndead)
-> **Оригинальный проект:** Zaiq — автор [Andrey Morozov (andmz)](https://github.com/zaibat228) · [GitHub](https://github.com/zaibat228) · [Telegram-канал Zaiq](https://t.me/+Jg22yTt0EhwyMjli)
+> **Оригинальный проект:** Zaiq — автор [Andrey Morozov (andmz)](https://github.com/zaibat228) · [GitHub](https://github.com/zaibat228/Zaiq) · [Telegram-канал Zaiq](https://t.me/+Jg22yTt0EhwyMjli)
 > PhantomZaiq сделан на базе оригинального Zaiq; авторство, оригинальная лицензия и упоминание автора сохранены.
 
 ---
