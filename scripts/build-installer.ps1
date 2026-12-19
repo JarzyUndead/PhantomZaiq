@@ -1,9 +1,11 @@
 param(
-    [string]$SourceInstallDir = "C:\Users\egorv\Desktop\Zaiq",
-    [string]$Makensis = ""
+    [string]$SourceInstallDir = "",
+    [string]$Makensis = "",
+    [string]$CertificateThumbprint = ""
 )
 
 $ErrorActionPreference = "Stop"
+if (-not $SourceInstallDir) { $SourceInstallDir = Join-Path $env:USERPROFILE "Desktop\Zaiq" }
 
 $scriptsDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $forkDir = Split-Path -Parent $scriptsDir
@@ -13,9 +15,22 @@ $appStage = Join-Path $stageDir "app"
 $userStage = Join-Path $stageDir "user"
 $resSrc = Join-Path $forkDir "resources"
 $buildAsar = Join-Path $forkDir "build\app.asar"
+$version = (Get-Content "$forkDir\app-extracted\package.json" -Raw -Encoding UTF8 | ConvertFrom-Json).version
+if ($version -notmatch '^\d+\.\d+\.\d+$') {throw "Invalid application version"}
 
 if (-not (Test-Path $buildAsar)) { throw "build\app.asar not found - run scripts\build.ps1 first" }
 if (-not (Test-Path (Join-Path $SourceInstallDir "PhantomZaiq.exe"))) { throw "PhantomZaiq.exe not found in $SourceInstallDir" }
+if ($CertificateThumbprint) {
+    $cert = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert |
+        Where-Object { $_.Thumbprint -eq $CertificateThumbprint -and $_.HasPrivateKey -and $_.NotAfter -gt (Get-Date) } |
+        Select-Object -First 1
+    if (-not $cert) { throw "No matching code signing certificate" }
+}
+function Sign-ReleaseFile([string]$FilePath) {
+    if (-not $CertificateThumbprint) { return }
+    $sig = Set-AuthenticodeSignature -FilePath $FilePath -Certificate $cert -HashAlgorithm SHA256
+    if ($sig.Status -ne "Valid") { throw "Signature verification failed: $($sig.Status)" }
+}
 
 if (-not $Makensis) {
     $candidates = @(
@@ -49,6 +64,9 @@ foreach ($f in $rootFiles) {
     Copy-Item $src (Join-Path $appStage $f) -Force
 }
 Copy-Item (Join-Path $SourceInstallDir "locales") (Join-Path $appStage "locales") -Recurse -Force
+& node "$forkDir\ui\version.mjs" "$appStage\PhantomZaiq.exe"
+if ($LASTEXITCODE) {throw "Unable to update runtime version"}
+Sign-ReleaseFile (Join-Path $appStage "PhantomZaiq.exe")
 
 Write-Host "[4/6] Copying PhantomZaiq resources..."
 $appRes = Join-Path $appStage "resources"
@@ -87,7 +105,7 @@ $distDir = Join-Path $forkDir "dist"
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 Push-Location $installerDir
 try {
-    & $Makensis "/INPUTCHARSET" "UTF8" "installer.nsi"
+    & $Makensis "/INPUTCHARSET" "UTF8" "/DAPP_VERSION=$version" "installer.nsi"
     if ($LASTEXITCODE -ne 0) { throw "makensis failed with code $LASTEXITCODE" }
 }
 finally {
@@ -95,7 +113,22 @@ finally {
 }
 
 Write-Host "[6/6] Result:"
-$out = Join-Path $distDir "PhantomZaiq-Setup-1.1.exe"
+$out = Join-Path $distDir "PhantomZaiq-Setup-$version.exe"
 if (-not (Test-Path $out)) { throw "Installer was not created: $out" }
+Sign-ReleaseFile $out
 $item = Get-Item $out
+$hash = (Get-FileHash $out -Algorithm SHA256).Hash.ToLowerInvariant()
+"$hash  $($item.Name)" | Set-Content "$out.sha256" -Encoding ASCII
 Write-Host ("{0} ({1:N1} MB)" -f $item.FullName, ($item.Length / 1MB))
+
+# Build the archive only after NSIS has finished reading the clean stage.
+$portable = Join-Path $distDir "PhantomZaiq-Portable-$version.zip"
+Copy-Item "$userStage\core" "$appRes\core" -Recurse
+Copy-Item "$listsUser\*" $listsApp -Force
+New-Item -ItemType File -Path "$appRes\portable.flag" | Out-Null
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+if(Test-Path $portable){ Remove-Item $portable -Force }
+[IO.Compression.ZipFile]::CreateFromDirectory($appStage,$portable)
+$portableHash = (Get-FileHash $portable -Algorithm SHA256).Hash.ToLowerInvariant()
+"$portableHash  $(Split-Path $portable -Leaf)" | Set-Content "$portable.sha256" -Encoding ASCII
+Write-Host $portable

@@ -6,8 +6,8 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.HealthHistory = exports.HISTORY_INTERVAL_MS = void 0;
 const promises_1 = require("node:fs/promises");
 const node_path_1 = __importDefault(require("node:path"));
-/** Сколько точек хранить: при шаге 10 минут это примерно двое суток. */
-const MAX_POINTS = 288;
+/** Максимум 30 суток при интервале 10 минут без ручных замеров. */
+const MAX_POINTS = 4320;
 /** Шаг фоновой проверки. */
 exports.HISTORY_INTERVAL_MS = 10 * 60 * 1000;
 function isRecord(value) {
@@ -59,16 +59,51 @@ class HealthHistory {
             const raw = await (0, promises_1.readFile)(this.filePath, "utf8");
             const parsed = JSON.parse(raw);
             const items = Array.isArray(parsed) ? parsed : [];
-            this.points = items
-                .map(parsePoint)
-                .filter((point) => point !== null)
-                .slice(-MAX_POINTS);
+            this.points=[];
+            for(let i=items.length-1;i>=0&&this.points.length<MAX_POINTS;i--){
+                const point=parsePoint(items[i]);
+                if(point)this.points.push(point);
+            }
+            this.points.reverse();
         }
         catch {
             this.points = [];
         }
     }
-    list() {
+    list(view, now = Date.now()) {
+        if (view === "dashboard") return {count:this.points.length,recent:this.points.slice(-72)};
+        if(view==="ranking"){
+            const groups=new Map();
+            for(const point of this.points){
+                if(!point.engineRunning||!point.profileName||!point.total)continue;
+                const age=now-Date.parse(point.at);
+                if(!Number.isFinite(age)||age<0||age>86400000)continue;
+                const row=groups.get(point.profileName)??{name:point.profileName,passed:0,total:0};
+                row.passed+=point.passed;
+                row.total+=point.total;
+                groups.set(row.name,row);
+            }
+            return [...groups.values()].sort((a,b)=>b.passed/b.total-a.passed/a.total);
+        }
+        if (view === "network") {
+            const periods=[1,7,30].map(days=>({days,count:0,passed:0,total:0,latency:0,timed:0}));
+            for(const point of this.points){
+                if(!point.engineRunning)continue;
+                const age=now-Date.parse(point.at);
+                if(!Number.isFinite(age)||age<0)continue;
+                for(const period of periods){
+                    if(age>period.days*86400000)continue;
+                    period.count++;
+                    period.passed+=point.passed;
+                    period.total+=point.total;
+                    if(point.avgLatencyMs!==null){
+                        period.latency+=point.avgLatencyMs;
+                        period.timed++;
+                    }
+                }
+            }
+            return periods.map(({latency,timed,...p})=>({...p,avgLatencyMs:timed?Math.round(latency/timed):null}));
+        }
         return [...this.points];
     }
     async clear() {
@@ -102,7 +137,8 @@ class HealthHistory {
             avgLatencyMs,
             categories: [...byCategory.values()],
         };
-        this.points = [...this.points, point].slice(-MAX_POINTS);
+        this.points.push(point);
+        if(this.points.length>MAX_POINTS)this.points.shift();
         void this.persist();
         this.options.onPoint(point);
         return point;
@@ -115,23 +151,29 @@ class HealthHistory {
         }, intervalMs);
     }
     stop() {
+        clearTimeout(this.soon);
         if (this.timer !== null)
             clearInterval(this.timer);
         this.timer = null;
     }
     /** Замер через небольшую паузу после запуска движка. */
     scheduleSoon(delayMs = 20000) {
-        setTimeout(() => {
+        clearTimeout(this.soon);
+        this.soon = setTimeout(() => {
             void this.tick();
         }, delayMs);
+        this.soon.unref();
     }
     async tick() {
-        if (this.busy || !this.options.getContext().engineRunning)
+        const initial = this.options.getContext();
+        if (this.busy || !initial.engineRunning)
             return;
         this.busy = true;
         try {
             const report = await this.options.runCheck();
-            this.record(report, "auto");
+            const latest = this.options.getContext();
+            if (latest.engineRunning && latest.profileName === initial.profileName)
+                this.record(report, "auto");
         }
         catch (error) {
             this.options.onLog("warn", `История доступности: проверка не удалась — ${error instanceof Error ? error.message : String(error)}`);
@@ -141,9 +183,13 @@ class HealthHistory {
         }
     }
     persist() {
-        const snapshot = JSON.stringify(this.points, null, 1);
+        // Share pending writes; serialize only once the previous write has finished.
+        if(this.queued)return this.writeChain;
+        this.queued=true;
         this.writeChain = this.writeChain
             .then(async () => {
+            this.queued=false;
+            const snapshot=JSON.stringify(this.points);
             await (0, promises_1.mkdir)(node_path_1.default.dirname(this.filePath), { recursive: true });
             const temp = `${this.filePath}.tmp`;
             await (0, promises_1.writeFile)(temp, snapshot, "utf8");

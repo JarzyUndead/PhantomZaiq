@@ -4,6 +4,9 @@
   "closeToTray": true,
   "autoStart": false,
   "autoStartEngine": false,
+  "gameMode": false,
+  "quiet": false,
+  "stealthDriver": false,
   "healthTimeoutMs": 4000,
   "autoReaction": {
     "enabled": false,

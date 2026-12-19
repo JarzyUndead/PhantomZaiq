@@ -73,6 +73,7 @@ class HealthCheck {
             const result = await new Promise((resolve, reject) => {
                 const request = node_https_1.default.request(url, {
                     method: "GET",
+                    signal: AbortSignal.timeout(timeoutMs),
                     timeout: timeoutMs,
                     headers: { "user-agent": "PhantomZaiq/1.1", accept: "*/*" },
                 }, (response) => {
@@ -96,7 +97,7 @@ class HealthCheck {
         }
         catch (error) {
             const message = error instanceof Error ? error.message : String(error);
-            const timeout = message.includes("таймаут") || message.includes("timeout");
+            const timeout = error?.code==="ABORT_ERR" || error?.code==="ETIMEDOUT" || message.includes("таймаут") || message.includes("timeout");
             return {
                 status: timeout ? "timeout" : "fail",
                 latencyMs: null,

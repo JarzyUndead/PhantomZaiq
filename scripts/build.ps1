@@ -1,8 +1,11 @@
 param(
-    [string]$InstalledDir = "C:\Users\egorv\Desktop\Zaiq"
+    [string]$InstalledDir = "",
+    [switch]$NoDeploy,
+    [switch]$Release
 )
 
 $ErrorActionPreference = "Stop"
+if (-not $InstalledDir) { $InstalledDir = Join-Path $env:USERPROFILE "Desktop\Zaiq" }
 
 $scriptsDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $forkDir = Split-Path -Parent $scriptsDir
@@ -14,8 +17,19 @@ $appAsar = Join-Path $buildDir "app.asar"
 New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
 
 Write-Host "[1/4] JS syntax check..."
-$electronDir = Join-Path $appDir "dist\electron\electron"
-Get-ChildItem $electronDir -Recurse -Filter "*.js" | ForEach-Object {
+$uiDir = Join-Path $forkDir "ui"
+if (!(Test-Path "$uiDir\node_modules\.bin\vite.cmd")) {
+    & npm.cmd --prefix $uiDir ci --no-fund --no-audit
+    if ($LASTEXITCODE) {throw "UI dependency install failed"}
+}
+& npm.cmd --prefix $uiDir run build
+if ($LASTEXITCODE) {throw "UI build failed"}
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe /optimize+ "/out:$resDir\assets\PzMonitor.exe" "$scriptsDir\Monitor.cs"
+if ($LASTEXITCODE) {throw "Network monitor build failed"}
+& node "$scriptsDir\integrity.js"
+if ($LASTEXITCODE) {throw "Manifest build failed"}
+$electronDir = Join-Path $appDir "dist"
+Get-ChildItem "$electronDir\electron" -Recurse -Filter "*.js" | ForEach-Object {
     & node --check $_.FullName
     if ($LASTEXITCODE -ne 0) { throw "Syntax error: $($_.FullName)" }
 }
@@ -55,12 +69,14 @@ function Deploy-ToTarget {
         if (-not (Test-Path $settingsTarget)) {
             Copy-Item (Join-Path $resDir "core\settings.json") $settingsTarget -Force
         }
-        Copy-Item (Join-Path $resDir "runtime\bin\zaiq-engine.exe") (Join-Path $targetRes "runtime\bin\zaiq-engine.exe") -Force
+        foreach ($file in @("zaiq-engine.exe", "zaiq-engine-stealth.exe", "WinDivert.dll", "WinDivert64.sys", "NetFltr01.dll", "NetFltr0164.sys")) {
+            Copy-Item (Join-Path $resDir "runtime\bin\$file") (Join-Path $targetRes "runtime\bin\$file") -Force
+        }
 
         # Brand assets: ghost icon, tray icons, license with fork attribution.
         $assetsTarget = Join-Path $targetRes "assets"
         New-Item -ItemType Directory -Force -Path $assetsTarget | Out-Null
-        foreach ($asset in @("icon.ico", "icon.png", "tray.png", "tray-off.png", "license.txt")) {
+        foreach ($asset in @("icon.ico", "icon.png", "tray.png", "tray-off.png", "license.txt", "PzMonitor.exe")) {
             Copy-Item (Join-Path $resDir "assets\$asset") (Join-Path $assetsTarget $asset) -Force
         }
 
@@ -91,11 +107,17 @@ function Deploy-ToTarget {
     }
 }
 
+if ($Release) {
+    & npm.cmd --prefix $uiDir test
+    if ($LASTEXITCODE) {throw "UI tests failed"}
+    & "$scriptsDir\build-installer.ps1" -SourceInstallDir $InstalledDir
+    return
+}
+if ($NoDeploy) { Write-Host "[4/4] Package only: $appAsar"; return }
 Write-Host "[4/4] Deploying..."
 $targets = @($InstalledDir)
-$programFilesTarget = Join-Path $env:ProgramFiles "PhantomZaiq"
-if ($programFilesTarget -and (Test-Path $programFilesTarget) -and ($targets -notcontains $programFilesTarget)) {
-    $targets += $programFilesTarget
+if ([IO.Path]::GetFullPath($InstalledDir).StartsWith("$env:ProgramFiles\", [StringComparison]::OrdinalIgnoreCase)) {
+    throw "Use the installer for Program Files"
 }
 $deployedAny = $false
 foreach ($t in $targets) {

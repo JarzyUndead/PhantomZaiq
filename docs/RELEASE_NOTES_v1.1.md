@@ -16,7 +16,7 @@
 - `TgWsProxy`: обработка ошибок падения процесса, настройки порта/автозапуска, перезапуск прокси.
 - `AutoBypass`: сохранение результатов в `core/auto-bypass.json`, откладывание перебора стратегий на 5 минут во время игр и стримов.
 - `scripts/build.ps1`: обновление нескольких целей, сохранение пользовательского `settings.json`, понятные предупреждения о занятых файлах.
-- Расширены self-тесты, добавлены `docs/CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, шаблоны Issue и пример CI (`docs/ci-workflow-example.yml`).
+- Расширены self-тесты, добавлены `docs/CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, шаблоны Issue и CI-workflow.
 
 ## Установка
 1. Скачайте `PhantomZaiq-Setup-1.1.exe`.

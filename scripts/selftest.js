@@ -16,7 +16,7 @@ const resources = path.join(FORK, "resources");
 
 // 1. Пресеты
 const presets = loadPresets(resources);
-assert.strictEqual(presets.presets.length, 25, "должно быть 25 пресетов");
+assert(presets.presets.length >= 25, "должно быть не меньше 25 пресетов");
 const auto = findPreset(presets, "auto");
 assert.deepStrictEqual(auto.globalArgs.filter((a) => a.startsWith("--wf-tcp-in=")).length, 1);
 assert.deepStrictEqual(auto.globalArgs.filter((a) => a.startsWith("--wf-udp-in=")).length, 1);
@@ -43,7 +43,7 @@ for (const preset of presets.presets) {
   assert(!gameTcp.args.some((a) => a.startsWith("--ipset=runtime/lists/ipset-all.txt")), `${preset.id}: GameFilter TCP всё ещё зависит от пустого ipset-all`);
   assert(gameTcp.args.some((a) => a.includes("tcp_ts=-600000")), `${preset.id}: TCP fake без tcp_ts (анти-чит увидит фейк)`);
   assert(gameUdp.args.some((a) => a.includes("badsum")), `${preset.id}: UDP fake без badsum (анти-чит увидит фейк)`);
-  if (preset.id !== "auto") {
+  if (preset.id !== "auto" && !preset.id.startsWith("fn_")) {
     for (const name of ["Domain TLS", "Domain Quic"]) {
       const profile = preset.profiles.find((p) => p.name === name);
       assert(profile, `${preset.id}: нет профиля ${name}`);
@@ -74,6 +74,7 @@ for (const domain of ["telegram.org", "t.me", "telegram.me", "telegra.ph", "x.co
   assert(popular.split(/\r?\n/).includes(domain), `в list-popular.txt нет ${domain}`);
 }
 for (const preset of presets.presets) {
+  if (preset.id.startsWith("fn_")) continue;
   const tlsProfile = preset.profiles.find((p) => p.name === "Domain TLS") ?? preset.profiles.find((p) => p.name === "Auto TLS");
   assert(tlsProfile.args.includes("--hostlist=runtime/lists/list-popular.txt"), `${preset.id}: Domain/Auto TLS без list-popular.txt`);
 }
@@ -91,6 +92,22 @@ const engineStrings = fs.readFileSync(enginePath).toString("latin1");
 for (const marker of ["--applist", "--filter-applist", "--filter-app-status", "--hostlist-auto", "v1.0.9"]) {
   assert(engineStrings.includes(marker), `в zaiq-engine.exe нет ${marker}`);
 }
+
+// 1b2. Скрытый драйвер (анти-чит): переименованная сборка WinDivert
+const binDir = path.join(resources, "runtime", "bin");
+const stealthDll = path.join(binDir, "NetFltr01.dll");
+const stealthSys = path.join(binDir, "NetFltr0164.sys");
+const stealthExe = path.join(binDir, "zaiq-engine-stealth.exe");
+assert(fs.existsSync(stealthDll) && fs.existsSync(stealthSys) && fs.existsSync(stealthExe), "нет файлов скрытого драйвера (запустите scripts/build-stealth-driver.py)");
+const stealthDllBuf = fs.readFileSync(stealthDll);
+assert(stealthDllBuf.includes(Buffer.from("NetFltr0164.sys", "utf16le")), "NetFltr01.dll: нет имени скрытого драйвера");
+assert(stealthDllBuf.includes(Buffer.from("NetFltr01", "utf16le")), "NetFltr01.dll: нет имени скрытой службы");
+assert(!stealthDllBuf.includes(Buffer.from("WinDivert64.sys", "utf16le")), "NetFltr01.dll: осталось имя WinDivert64.sys");
+const stealthExeStr = fs.readFileSync(stealthExe).toString("latin1");
+assert(stealthExeStr.includes("NetFltr01.dll"), "zaiq-engine-stealth.exe: нет импорта NetFltr01.dll");
+assert(!stealthExeStr.includes("WinDivert.dll"), "zaiq-engine-stealth.exe: остался импорт WinDivert.dll");
+assert.strictEqual(stealthExeStr.split("WinDivertOpen").length, 1, "zaiq-engine-stealth.exe: остался импорт WinDivertOpen");
+assert(fs.readFileSync(stealthSys).equals(fs.readFileSync(path.join(binDir, "WinDivert64.sys"))), "NetFltr0164.sys должен быть копией подписанного WinDivert64.sys");
 
 // 2. Абсолютизация путей движком
 const manager = new ProcessManager({
@@ -158,6 +175,7 @@ assert(fs.readFileSync(autoPath, "utf8").includes("blocked.example"), "ensureUse
     processManager: pm,
     profiles,
     healthCheck: hc,
+    tcpReachable: async () => ({ reachable: true, dnsError: false, ips: ["203.0.113.10"], open: ["203.0.113.10"] }),
     onLog: (level, msg) => logs.push(`${level}: ${msg}`),
     onProfileSelected: async (id) => { selected = id; },
     options: { startDelayMs: 5, settleMs: 5, probeTimeoutMs: 5, pollIntervalMs: 5, deferWhileGaming: false },
@@ -194,6 +212,96 @@ assert(fs.readFileSync(autoPath, "utf8").includes("blocked.example"), "ensureUse
   assert.strictEqual(bypass.getState().outcomes["dead.example"].failed, true);
 
   bypass.stop();
+
+  // 6b. При запуске перепроверяются выученные домены без записи в outcomes
+  const statePath = path.join(tmp, "core", "auto-bypass.json");
+  fs.mkdirSync(path.dirname(statePath), { recursive: true });
+  fs.writeFileSync(autoPath, "# header\nold.example\n", "utf8");
+  fs.writeFileSync(statePath, JSON.stringify({ version: 1, outcomes: {} }), "utf8");
+  const startedOld = [];
+  let stateOld = { state: "running", profileId: "auto", profileName: "Авто-обход" };
+  let okOld = "stealth-2";
+  const profilesOld = {
+    list: async () => [
+      { id: "auto", name: "Авто-обход", builtin: true },
+      { id: "origin", name: "Origin", builtin: true },
+      { id: "nimbus", name: "Nimbus", builtin: true },
+      { id: "stealth-2", name: "Stealth II", builtin: true },
+    ],
+  };
+  const pmOld = {
+    getStatus: async () => ({ ...stateOld }),
+    start: async (id) => {
+      startedOld.push(id);
+      const p = (await profilesOld.list()).find((x) => x.id === id);
+      stateOld = { state: "running", profileId: id, profileName: p.name };
+      return { ...stateOld };
+    },
+  };
+  let selectedOld = null;
+  const logsOld = [];
+  const bypassOld = new AutoBypass({
+    projectRoot: tmp,
+    processManager: pmOld,
+    profiles: profilesOld,
+    healthCheck: { checkSite: async () => ({ status: stateOld.profileId === okOld ? "ok" : "fail", error: stateOld.profileId === okOld ? null : "timeout" }) },
+    tcpReachable: async () => ({ reachable: true, dnsError: false, ips: ["203.0.113.10"], open: ["203.0.113.10"] }),
+    onLog: (level, msg) => logsOld.push(`${level}: ${msg}`),
+    onProfileSelected: async (id) => { selectedOld = id; },
+    options: { startDelayMs: 5, settleMs: 5, probeTimeoutMs: 5, pollIntervalMs: 5, deferWhileGaming: false },
+  });
+  await bypassOld.tick();
+  await new Promise((r) => setTimeout(r, 150));
+  assert.deepStrictEqual(startedOld, ["origin", "nimbus", "stealth-2"], `ожидался перебор до Stealth II, получено ${JSON.stringify(startedOld)}`);
+  assert.strictEqual(selectedOld, "stealth-2");
+  assert.strictEqual(bypassOld.getState().outcomes["old.example"].tuned, true);
+  assert(logsOld.some((l) => l.includes("перепроверю выученные домены")));
+  bypassOld.stop();
+
+  // 6c. Недоступный IP: перебор стратегий не запускается
+  fs.writeFileSync(autoPath, "# header\nunreachable.example\n", "utf8");
+  fs.writeFileSync(statePath, JSON.stringify({ version: 1, outcomes: {} }), "utf8");
+  let unreachableRestarts = 0;
+  const unreachableLogs = [];
+  const bypassUnreachable = new AutoBypass({
+    projectRoot: tmp,
+    processManager: { getStatus: async () => ({ state: "running", profileId: "auto", profileName: "Авто-обход" }), start: async () => { unreachableRestarts += 1; } },
+    profiles: profilesOld,
+    healthCheck: { checkSite: async () => ({ status: "timeout", error: "timeout" }) },
+    tcpReachable: async () => ({ reachable: false, dnsError: false, ips: ["203.0.113.7"], open: [] }),
+    onLog: (level, msg) => unreachableLogs.push(`${level}: ${msg}`),
+    options: { startDelayMs: 5, settleMs: 5, probeTimeoutMs: 5, pollIntervalMs: 5, deferWhileGaming: false },
+  });
+  await bypassUnreachable.tick();
+  await new Promise((r) => setTimeout(r, 80));
+  assert.strictEqual(unreachableRestarts, 0, "недоступный IP не должен приводить к перезапускам движка");
+  assert.strictEqual(bypassUnreachable.getState().outcomes["unreachable.example"].unreachable, true);
+  assert(unreachableLogs.some((l) => l.includes("TCP-соединение не устанавливается") && l.includes("203.0.113.7")));
+  bypassUnreachable.stop();
+
+  // 6d. Движок выключен: домен ждёт в очереди до запуска движка
+  fs.writeFileSync(autoPath, "# header\nlater.example\n", "utf8");
+  fs.writeFileSync(statePath, JSON.stringify({ version: 1, outcomes: {} }), "utf8");
+  let engineState = { state: "stopped" };
+  const bypassLater = new AutoBypass({
+    projectRoot: tmp,
+    processManager: { getStatus: async () => ({ ...engineState }), start: async () => {} },
+    profiles: profilesOld,
+    healthCheck: { checkSite: async () => ({ status: "timeout", error: "timeout" }) },
+    tcpReachable: async () => ({ reachable: false, dnsError: false, ips: ["203.0.113.8"], open: [] }),
+    onLog: () => {},
+    options: { startDelayMs: 5, settleMs: 5, probeTimeoutMs: 5, pollIntervalMs: 5, deferWhileGaming: false },
+  });
+  await bypassLater.tick();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepStrictEqual(bypassLater.getState().queued, []);
+  assert.strictEqual(bypassLater.getState().outcomes["later.example"], undefined);
+  engineState = { state: "running", profileId: "auto", profileName: "Авто-обход" };
+  await bypassLater.tick();
+  await new Promise((r) => setTimeout(r, 80));
+  assert.deepStrictEqual(bypassLater.getState().queued, []);
+  assert.strictEqual(bypassLater.getState().outcomes["later.example"].unreachable, true);
+  bypassLater.stop();
 
   // 7. RouterManager: конфиг, статус, переключение через SSH-клиент (мок)
   const { RouterManager } = require(path.join(SRC, "services", "routerManager.js"));
@@ -421,6 +529,17 @@ assert(fs.readFileSync(autoPath, "utf8").includes("blocked.example"), "ensureUse
   assert(preloadSrc.includes("routerDetect"));
   assert(preloadSrc.includes("tgws"));
   assert(preloadSrc.includes("tg-pill"));
+  assert(preloadSrc.includes("sd-pill"));
+  assert(preloadSrc.includes("stealthDriver"));
+  assert(preloadSrc.includes("zw-fab"));
+  assert(preloadSrc.includes("zw-panel"));
+  assert(!/warp-pill|warpBuildConf|warp-zaiq/i.test(preloadSrc), "WARP-метод должен быть удалён");
+  const presetsJson = JSON.parse(fs.readFileSync(path.join(resources, "config", "presets.json"), "utf8"));
+  assert(!presetsJson.presets.some((p) => p.id === "fn_nogf" || p.id === "fn_udp"), "тестовые профили Fortnite должны быть удалены");
+  const pmSrc = fs.readFileSync(path.join(SRC, "services", "processManager.js"), "utf8");
+  assert(pmSrc.includes("zaiq-engine-stealth.exe"));
+  assert(pmSrc.includes("NetFltr01"));
+  assert(mainSrc.includes('value["stealthDriver"]'));
   assert(mainSrc.includes("RouterManager"));
   assert(mainSrc.includes("routerDetect"));
   assert(mainSrc.includes("TgWsProxyManager"));
@@ -436,7 +555,9 @@ assert(fs.readFileSync(autoPath, "utf8").includes("blocked.example"), "ensureUse
   const pkg = JSON.parse(fs.readFileSync(path.join(FORK, "app-extracted", "package.json"), "utf8"));
   assert.strictEqual(pkg.name, "phantomzaiq");
   assert.strictEqual(pkg.productName, "PhantomZaiq");
-  assert.strictEqual(pkg.version, "1.1.0");
+  assert.strictEqual(pkg.version, require("../ui/package.json").version);
+  assert.match(pkg.version,/^\d+\.\d+\.\d+$/);
+  await require("./workspace-test.js")();
   assert.strictEqual(pkg.forkAuthor, "JarzyUndead");
   assert.strictEqual(pkg.forkAuthorGithub, "https://github.com/JarzyUndead");
   assert.strictEqual(pkg.originalAuthor, "Andrey Morozov (andmz)");

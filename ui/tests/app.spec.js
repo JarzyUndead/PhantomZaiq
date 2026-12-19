@@ -1,0 +1,342 @@
+import {test,expect} from "@playwright/test";
+import {readFileSync} from "node:fs";
+const dist=new URL("../../app-extracted/dist/",import.meta.url);
+const url=new URL("renderer/index.html",dist).href;
+const {version}=JSON.parse(readFileSync(new URL("../package.json",import.meta.url),"utf8"));
+const preload=readFileSync(new URL("electron/electron/preload.js",dist),"utf8");
+test.beforeEach(async({page})=>{
+  page.on("pageerror",err=>{throw err});
+  await page.addInitScript(version=>{
+    localStorage.setItem("zaiq.onboarding.done.v1","1");
+    const categories=["YouTube","Discord","Telegram","Steam","Другие"].map(name=>({name,total:4,passed:4}));
+    const status={state:"running",driver:{filePresent:true},duplicatePids:[],profileName:"Автоматический",startedAt:new Date(Date.now()-7432000).toISOString()};
+    const settings={presetId:"1",closeToTray:true,autoStart:false,autoStartEngine:false,minimizeToTray:false,healthTimeoutMs:4000};
+    const reaction={settings:{enabled:false,action:"notify",intervalMs:60000,cooldownMs:300000,failureThreshold:3},running:false,consecutiveFailures:0};
+    const profiles=[{name:"Автоматический",builtin:true,id:"1",basePresetId:"1",enabledProfiles:["Base"],description:"Основной профиль"}];
+    const snapshots=[];
+    let userText="one.example\ntwo.example";
+    const info={id:"main",title:"Основной",editable:true,entries:1,userEntries:2,userExists:true,userFileName:"list-main-user.txt",fileName:"list-main.txt"};
+    window.events=[];
+    let sample=0,ping=0;
+    const prefs={cards:"history,services,extras",glow:50,cover:"",startInTray:false,softwareRendering:false,palette:"Phantom",accent:"#b49aff",compact:false,eco:false,shortcut:"",games:"",startAt:"",stopAt:"",autoBackup:true,opacity:100,vpnPause:true,watchSeconds:0,idleMinutes:0};
+    window.zaiqAPI=new Proxy({}, {get:(_,group)=>new Proxy({}, {get:(_,key)=>key.startsWith("on")?()=>()=>{}:async(arg,second)=>{
+      if(key==="get")return group==="desktop"?prefs:settings;
+      if(key==="save")return Object.assign(group==="desktop"?prefs:settings,arg);
+      if(group==="desktop"){
+        if(key==="outages")return {mode:"off",last:null,current:null,history:[]};
+        if(key==="families")return [4,6].map(family=>({family,host:"example.com",stage:family===4?"http":"timeout",code:200,ms:100}));
+        if(key==="connection")return {active:true,paused:prefs.vpnPause,events:[{at:Date.now(),active:true}]};
+        if(key==="compare")return window.__compare?window.__compare():{at:Date.now(),results:["www.instagram.com","example.com","www.microsoft.com"].map((host,i)=>({host,stage:i?"http":"timeout",code:i?200:null,ms:i?120:null}))};
+        if(key==="sample"){
+          const adapters=[{name:"Wi-Fi",rx:1048576,tx:2048,dropped:2,down:2+Math.sin(++sample),up:.5},{name:"AmneziaVPN",rx:4096,tx:0,dropped:0,down:1.25,up:.1}];
+          return {time:Date.now(),down:adapters[0].down+1.25,up:.6,cpu:.3,memory:103,processes:[{type:"GPU",mb:51},{type:"Tab",mb:52}],kind:"Wi-Fi",connected:true,adapterCount:2,adapters,lastSession:{start:Date.now()-120000,end:Date.now(),partial:false,adapters}};
+        }
+        if(key==="ping")return [20,24,-1,50,52][ping++%5];
+        if(key==="verify")return [];
+        if(key==="prefsState")return "ok";
+        if(key==="previousPrefs")return {...prefs,palette:"Matrix",watchSeconds:60};
+        if(key==="checkPackage")return {match:arg==="a".repeat(64),hash:"a".repeat(64),name:"test.zip"};
+        return false;
+      }
+      if(key==="status")return group==="process"?status:{state:"stopped"};
+      if(key==="configGet")return {enabled:false,host:"192.168.1.1",port:1080};
+      if(key==="info")return {version,isAdmin:true,engineReady:true};
+      if(key==="list"&&group==="history"){
+        const recent=Array.from({length:64},(_,i)=>({at:new Date(Date.now()-(64-i)*600000).toISOString(),engineRunning:true,total:20,passed:i%17?20:14,avgLatencyMs:32,categories}));
+        if(arg==="dashboard")return {count:64,recent};
+        if(arg==="ranking")return [{name:"Test profile",passed:3,total:4}];
+        if(arg==="network")return [1,7,30].map(days=>({days,count:64,total:1280,passed:1256,avgLatencyMs:32}));
+        return recent;
+      }
+      if(group==="autoReaction"&&key==="state")return reaction;
+      if(group==="autoReaction"&&key==="configure")return {...reaction,settings:arg,running:arg.enabled};
+      if(group==="health"&&key==="checkSite")return {key:arg,status:"ok",latencyMs:32,httpStatus:200};
+      if(key==="list"&&group==="presets")return {presets:[{id:"1",name:"Base",profiles:[{name:"Base"}]}]};
+      if(group==="lists"){
+        if(key==="list")return [info];
+        if(key==="read")return {info,text:"base.example",userText};
+        if(key==="saveUser"){userText=second;return {warnings:[]}}
+      }
+      if(group==="snapshots"){
+        if(key==="list")return snapshots;
+        if(key==="create"){window.events.push("snapshot");const c={id:"a",label:arg,files:[],totalBytes:0,createdAt:new Date().toISOString()};snapshots.push(c);return c}
+        if(key==="apply")return {restored:["core/settings.json"],missing:[]};
+      }
+      if(key==="release")return {version,latest:"v3.0.0",update:true,url:"https://github.com/JarzyUndead/PhantomZaiq/releases/latest"};
+      if(key==="openExternal")window.events.push(arg);
+      if(key==="list"&&group==="targets")return {targets:[]};
+      if(key==="list"&&group==="logs")return {entries:[]};
+      if(key==="list"&&group==="profiles")return profiles;
+      if(key==="clone"){const p={...profiles[0],name:second,id:"2",builtin:false};profiles.push(p);return p}
+      if(key==="stop")return {...status,state:"stopped"};
+      if(key==="list")return [];
+      return {};
+    }})});
+  },version);
+  await page.goto(url);
+  await page.evaluate('const api=window.zaiqAPI,electron_1={ipcRenderer:{on(){},invoke:async()=>({})}},ipcChannels_1={IpcChannels:{}};'+preload.slice(preload.indexOf("function injectRouterWidget")));
+});
+test("VPN state, partial outage and manual cancellation",async({page})=>{
+  await page.getByText("Проверить сеть",{exact:true}).click();
+  await page.locator(".comparison summary").click();
+  await expect(page.locator(".comparison details")).toContainText("адаптер активен");
+  await page.getByText("Сравнить доступность").click();
+  await expect(page.locator(".comparison strong")).toContainText("Оба контрольных сайта ответили");
+  await expect(page.locator(".comparison td").nth(1)).toHaveText("тайм-аут");
+  await page.locator(".comparison button").click();
+  await expect(page.locator(".comparison button")).toHaveText("Сравнить доступность");
+  await page.locator(".comparison").screenshot({path:`../build/connection-${version}.png`,animations:"disabled"});
+});
+test("unreachable Instagram IP is explained",async({page})=>{
+  await page.evaluate(()=>{
+    window.__compare=()=>({at:Date.now(),results:[
+      {host:"www.instagram.com",stage:"tcp",code:null,ms:null,ip:"157.240.205.174"},
+      {host:"example.com",stage:"http",code:200,ms:120},
+      {host:"www.microsoft.com",stage:"http",code:200,ms:130}
+    ]});
+  });
+  await page.getByText("Проверить сеть",{exact:true}).click();
+  await page.getByText("Сравнить доступность").click();
+  await expect(page.locator(".comparison strong")).toContainText("157.240.205.174");
+  await expect(page.locator(".comparison strong")).toContainText("обход DPI не поможет");
+  await expect(page.locator(".comparison td").nth(1)).toHaveText("IP недоступен");
+  await page.locator(".comparison button").click();
+  await expect(page.locator(".comparison button")).toHaveText("Сравнить доступность");
+});
+test("connection monitoring is opt-in and IP families are distinguished",async({page})=>{
+  await page.locator("aside nav").getByText("Сеть").click();
+  await expect(page.locator(".outages")).toContainText("Наблюдение выключено");
+  await page.getByText("Сравнить IPv4 и IPv6").click();
+  await expect(page.locator(".outages")).toContainText("Ответы только по IPv4");
+  await page.locator(".outages").screenshot({path:`../build/outages-${version}.png`,animations:"disabled"});
+  await page.keyboard.press("Control+6");
+  await page.getByLabel("Интервал проверок").selectOption("60");
+  await page.getByLabel("Автовыгрузка в трее").selectOption("15");
+  await page.getByText("Сохранить параметры").click();
+  await expect(page.locator("footer output")).toContainText("сохранены");
+  expect(await page.evaluate(async()=>(await window.zaiqAPI.desktop.get()).watchSeconds)).toBe(60);
+  expect(await page.evaluate(async()=>(await window.zaiqAPI.desktop.get()).idleMinutes)).toBe(15);
+});
+test("tray and software rendering opt-in, memory detail",async({page})=>{
+  await page.locator("aside nav").getByText("Параметры").click();
+  for(const name of ["Запускать сразу в трей","Программная отрисовка"]){
+    const field=page.getByLabel(name,{exact:true});
+    await expect(field).not.toBeChecked();
+    await field.check();
+  }
+  await page.getByText("Сохранить параметры").click();
+  await expect(page.locator("footer output")).toContainText("сохранены");
+  expect(await page.evaluate(()=>window.zaiqAPI.desktop.get())).toMatchObject({startInTray:true,softwareRendering:true});
+  await page.keyboard.press("Control+5");
+  await page.locator(".memory-details summary").click();
+  await expect(page.getByText("Графика · 51 МиБ")).toBeVisible();
+});
+test("restore is a draft and checksum results never launch files",async({page})=>{
+  await page.locator("aside nav").getByText("Параметры").click();
+  await page.getByText("Открыть предыдущие параметры").click();
+  await expect(page.getByLabel("Интервал проверок")).toHaveValue("60");
+  expect(await page.evaluate(async()=>(await window.zaiqAPI.desktop.get()).watchSeconds)).toBe(0);
+  await page.getByText("Сбросить черновик").click();
+  await expect(page.getByLabel("Интервал проверок")).toHaveValue("0");
+  const field=page.getByLabel("SHA-256",{exact:true}),button=page.getByText("Выбрать EXE или ZIP");
+  await field.fill("abc");
+  await expect(button).toBeDisabled();
+  await field.fill("b".repeat(64));
+  await button.click();
+  await expect(page.getByText(/SHA-256 не совпадает/)).toBeVisible();
+  await field.fill("a".repeat(64));
+  await button.click();
+  await expect(page.getByText("SHA-256 совпадает")).toBeVisible();
+  expect(await page.evaluate(()=>window.events)).toEqual([]);
+});
+test("language persists, release opens after snapshot",async({page})=>{
+  await page.locator("aside nav").getByText("Параметры").click();
+  await page.getByLabel("Язык / Language").selectOption("en");
+  await page.getByText("Сохранить параметры").click();
+  await expect(page.locator("main h1")).toHaveText("Preferences");
+  await page.getByText("Check GitHub").click();
+  await page.getByText("Take snapshot and open release").click();
+  expect(await page.evaluate(()=>window.events)).toEqual(["snapshot","https://github.com/JarzyUndead/PhantomZaiq/releases/latest"]);
+  await page.reload();
+  await expect(page.locator(".status-text")).toHaveText("Protection on");
+  await page.click("#center-open");
+  await expect(page.locator("#center-title")).toHaveText("Control center");
+  await page.locator('[data-section="tools"]').click();
+  await expect(page.locator("#ranking")).toContainText("Test profile · 75% (3/4)");
+  await page.keyboard.press("Escape");
+  await page.locator("aside nav").getByText("System").click();
+  await page.locator("main").getByText("Help",{exact:true}).click();
+  await expect(page.locator(".reference details")).toHaveCount(14);
+  await page.getByPlaceholder("Search help").fill("desktop shortcut");
+  await expect(page.locator(".reference details")).toHaveCount(1);
+  await page.locator("aside nav").getByText("Network").click();
+  await expect(page.getByText("Measure ping")).toBeVisible();
+});
+test("system checks, settings, draft guard and license",async({page})=>{
+  const main=page.locator("main");
+  await page.locator("aside nav").getByText("Система").click();
+  await main.getByLabel("Домен или IP").fill("example.com");
+  await main.getByText("Проверить адрес").click();
+  await expect(main.getByText(/HTTP 200/)).toBeVisible();
+  await main.getByText("Настройки",{exact:true}).click();
+  const input=main.getByLabel("Тайм-аут проверки, с");
+  await input.fill("6");
+  page.once("dialog",d=>d.dismiss());
+  await main.getByText("Помощь",{exact:true}).click();
+  await expect(input).toHaveValue("6");
+  await main.getByText("Сохранить настройки").click();
+  await expect(main.locator("output")).toHaveText("Настройки сохранены");
+  await main.getByLabel("Проверять доступность по таймеру").check();
+  await main.getByText("Применить",{exact:true}).click();
+  await expect(main.locator("output")).toHaveText("Авто-реакция настроена");
+  await main.getByText("О приложении",{exact:true}).click();
+  await expect(main.locator("pre")).toContainText("JarzyUndead");
+  await expect(main.locator("pre")).toContainText("andmz");
+  await main.getByText("Настройки",{exact:true}).click();
+  await expect(input).toHaveValue("6");
+  await page.screenshot({path:`../build/system-${version}.png`,animations:"disabled"});
+});
+test("draft protection, list save, cloning and snapshot restore",async({page})=>{
+  await page.locator("aside nav").getByText("Списки").click();
+  const text=page.getByLabel("list-main-user.txt");
+  await expect(text).toHaveValue("one.example\ntwo.example");
+  await page.getByText("Удалить",{exact:true}).first().click();
+  page.once("dialog",d=>d.dismiss());
+  await page.keyboard.press("Control+2");
+  await expect(text).toHaveValue("two.example");
+  await page.locator(".editor").getByText("Сохранить",{exact:true}).click();
+  await expect(page.locator(".editor output")).toHaveText("Список сохранён");
+  await expect(text).toHaveValue("two.example");
+  await page.keyboard.press("Control+2");
+  await page.getByPlaceholder("Название копии").fill("Copy");
+  await page.getByText("Создать копию").click();
+  await expect(page.getByLabel("Название",{exact:true})).toHaveValue("Copy");
+  await page.getByPlaceholder("Название снимка").fill("Test");
+  await page.getByText("Создать",{exact:true}).click();
+  page.once("dialog",d=>d.accept());
+  await page.getByText("Откатить").click();
+  await expect(page.locator(".editor output")).toContainText("Восстановлено: 1");
+});
+test("dashboard drag, keyboard reorder, visibility, local cover and reset",async({page})=>{
+  await page.locator("aside nav").getByText("Параметры").click();
+  const editor=page.locator(".home-editor");
+  const row=key=>editor.locator(`[data-card="${key}"]`);
+  const save=async()=>{
+    await page.getByText("Сохранить параметры").click();
+    await expect(page.locator("footer output")).toContainText("сохранены");
+    await page.keyboard.press("Control+1");
+    await expect(page.locator(".power-button")).toBeVisible();
+  };
+  await editor.scrollIntoViewIfNeeded();
+  await row("services").dragTo(row("history"));
+  await expect(editor.locator(".layout-row").first()).toHaveAttribute("data-card","services");
+  await row("extras").locator("input").uncheck();
+  await editor.locator("input[type=range]").fill("75");
+  await editor.locator("input[type=file]").setInputFiles({name:"local.png",mimeType:"image/png",buffer:readFileSync(new URL("renderer/assets/logo-mark-B9eUfk3-.png",dist))});
+  await expect(editor.getByText("Убрать")).toBeEnabled();
+  await editor.evaluate(el=>el.scrollIntoView({block:"center"}));
+  await editor.screenshot({path:`../build/editor-${version}.png`,animations:"disabled"});
+  await save();
+  await expect(page.locator(".pz-extras")).toHaveCount(0);
+  await expect(page.locator(".pz-hero")).toHaveAttribute("data-cover","true");
+  expect(await page.locator(".pz-hero").evaluate(el=>getComputedStyle(el).backgroundImage)).toContain("data:image/webp");
+  await expect(page.locator(".pz-dash-grid>:first-child")).toHaveClass(/pz-dash-services/);
+  await page.screenshot({path:`../build/custom-${version}.png`,animations:"disabled"});
+  await page.keyboard.press("Control+6");
+  await row("history").getByRole("button",{name:/↑/}).press("Enter");
+  await expect(editor.locator(".layout-row").first()).toHaveAttribute("data-card","history");
+  await editor.getByText("Сбросить вид главной").click();
+  await save();
+  await expect(page.locator(".pz-hero")).toHaveAttribute("data-cover","false");
+  await expect(page.locator(".pz-extras")).toBeVisible();
+});
+test("palette preview, revert, commit and navigation",async({page})=>{
+  await page.locator("aside nav").getByText("Параметры").click();
+  const root=page.locator("html");
+  const choose=name=>page.locator(".palette-grid").getByText(name,{exact:true}).click();
+  for(const name of ["Ocean","Crimson","Matrix","AMOLED","Sakura","Arctic"]){
+    await choose(name);
+    await expect(root).toHaveAttribute("data-palette",name);
+  }
+  await expect(root).toHaveAttribute("data-theme","light");
+  expect(await page.evaluate(()=>localStorage.getItem("pz.theme"))).toBeNull();
+  await page.screenshot({path:`../build/arctic-${version}.png`,animations:"disabled"});
+  await choose("Отменить");
+  await expect(root).toHaveAttribute("data-theme","dark");
+  await expect(root).toHaveAttribute("data-palette","Phantom");
+  await choose("Ocean");
+  await page.getByText("Сохранить параметры").click();
+  await expect(page.locator("footer output")).toContainText("сохранены");
+  await choose("Arctic");
+  page.once("dialog",d=>d.accept());
+  await page.keyboard.press("Control+1");
+  await expect(page.locator(".power-button")).toBeVisible();
+  await expect(root).toHaveAttribute("data-palette","Ocean");
+  await expect(root).toHaveAttribute("data-theme","dark");
+  await page.screenshot({path:`../build/ocean-${version}.png`,animations:"disabled"});
+  await page.keyboard.press("Control+6");
+  await choose("Arctic");
+  await page.getByText("Сохранить параметры").click();
+  await expect(page.locator("footer output")).toContainText("сохранены");
+  expect(await page.evaluate(()=>localStorage.getItem("pz.theme"))).toBe("light");
+  await page.keyboard.press("Control+1");
+  await expect(root).toHaveAttribute("data-theme","light");
+  await page.click("#center-open");
+  await page.locator("#theme").selectOption("system");
+  expect(await page.evaluate(()=>localStorage.getItem("pz.theme"))).toBe("system");
+});
+test("legacy controls, navigation, compact layout",async({page})=>{
+  await expect(page.locator("aside nav button")).toHaveCount(6);
+  await expect(page.locator(".pz-stat-value").last()).toHaveText(version);
+  await page.screenshot({path:`../build/dashboard-${version}.png`,animations:"disabled"});
+  await page.setViewportSize({width:1000,height:680});
+  await page.click("#center-open");
+  await expect(page.locator("#center")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.click("#zw-fab");
+  await expect(page.locator("#zw-panel")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.click(".power-button");
+  await expect(page.locator(".pz-hero h2")).toContainText("выключена");
+  await expect(page.locator("#events")).toHaveCount(1);
+  for(const name of ["Профили","Списки","Система","Сеть","Параметры"]){
+    await page.locator("aside nav").getByText(name,{exact:true}).click();
+    await expect(page.locator("main h1")).toHaveText(name);
+    await expect(page.locator("main section").first()).toBeVisible();
+    expect(await page.locator("main").evaluate(el=>el.scrollWidth-el.clientWidth)).toBe(0);
+  }
+  await page.getByText("Прежний интерфейс").click();
+  await expect(page.locator("aside nav button")).toHaveCount(4);
+});
+test("adapter selection, game totals and ICMP gaps",async({page})=>{
+  await page.locator("aside nav").getByText("Сеть").click();
+  await page.locator(".adapter-select select").selectOption("AmneziaVPN");
+  await expect(page.locator(".numbers")).toContainText("1.25 Мбит/с");
+  await expect(page.locator(".game-report")).toContainText("120 с");
+  await page.getByText("Измерить пинг").click();
+  await expect(page.locator(".ping-chart i")).toHaveCount(5);
+  await expect(page.locator(".ping-chart .miss")).toHaveCount(1);
+  await expect(page.getByText(/Джиттер 3 мс · Без ответа 20.0%/)).toBeVisible();
+  await page.locator(".ping-chart").locator("..").screenshot({path:`../build/ping-${version}.png`,animations:"disabled"});
+  await page.getByText("20 запросов").click();
+  await page.getByText("Измерить пинг").click();
+  await page.getByRole("button",{name:/^Стоп /}).click();
+  await expect(page.getByText("Измерить пинг")).toBeEnabled();
+});
+test("monitor, settings and mini mode",async({page})=>{
+  await page.getByText("Сеть",{exact:true}).click();
+  await expect(page.locator(".net-heading")).toContainText("Wi-Fi");
+  await page.getByText("Измерить пинг").click();
+  await expect(page.locator(".ping-chart")).toBeVisible();
+  await expect(page.locator(".traffic path")).toHaveCount(3);
+  await page.screenshot({path:`../build/network-${version}.png`,animations:"disabled"});
+  await page.keyboard.press("Control+m");
+  await expect(page.locator(".mini-window")).toBeVisible();
+  await page.locator(".mini-window button").last().click();
+  await page.getByText("Параметры",{exact:true}).first().click();
+  await page.getByLabel("Игры",{exact:true}).fill("Game.exe");
+  await page.getByText("Сохранить параметры").click();
+  await expect(page.locator("footer output")).toContainText("сохранены");
+  await page.getByText("Проверить файлы").click();
+  await expect(page.locator("footer output")).toContainText("совпадают");
+});

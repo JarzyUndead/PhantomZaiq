@@ -8,6 +8,8 @@ const promises_1 = require("node:fs/promises");
 const node_path_1 = __importDefault(require("node:path"));
 const node_child_process_1 = require("node:child_process");
 const node_util_1 = require("node:util");
+const dns = require("node:dns/promises");
+const net = require("node:net");
 const execFileAsync = (0, node_util_1.promisify)(node_child_process_1.execFile);
 const AUTO_LIST_RELATIVE = ["runtime", "lists", "list-auto.txt"];
 const DEFAULT_OPTIONS = {
@@ -15,7 +17,10 @@ const DEFAULT_OPTIONS = {
     startDelayMs: 1500,
     settleMs: 1800,
     probeTimeoutMs: 4500,
+    tcpProbeTimeoutMs: 2500,
     cooldownMs: 10 * 60 * 1000,
+    unreachableRetryMs: 30 * 60 * 1000,
+    failedRetryMs: 6 * 60 * 60 * 1000,
     maxCandidates: 8,
     maxAutoTunePerSession: 12,
     deferWhileGaming: true,
@@ -42,11 +47,11 @@ const CANDIDATE_ORDER = [
     "cascade",
     "lab",
     "stealth",
+    "stealth-2",
     "stealth-4",
+    "stealth-3",
     "lite-prime",
     "lite-2",
-    "stealth-3",
-    "stealth-2",
     "vector",
     "lite",
     "nova",
@@ -87,6 +92,42 @@ function isDnsFailure(error) {
         return false;
     return /ENOTFOUND|EAI_AGAIN|ENODATA|ERR_NAME_NOT_RESOLVED|getaddrinfo/i.test(error);
 }
+function connectTcp(host, port, timeoutMs) {
+    return new Promise((resolve) => {
+        const socket = net.connect({ host, port });
+        let done = false;
+        const finish = (ok) => {
+            if (done)
+                return;
+            done = true;
+            socket.destroy();
+            resolve(ok);
+        };
+        socket.setTimeout(timeoutMs, () => finish(false));
+        socket.once("connect", () => finish(true));
+        socket.once("error", () => finish(false));
+    });
+}
+/**
+ * Проверяет, принимает ли хотя бы один IP домена TCP-соединение на порту 443.
+ * Если IP недоступны (блокировка по IP или проблема DNS), обход DPI не поможет:
+ * TLS-десинк применяется только после установки TCP-соединения.
+ */
+async function tcpReachable(host, port = 443, timeoutMs = 2500) {
+    let addresses;
+    try {
+        addresses = await dns.lookup(host, { all: true, verbatim: true });
+    }
+    catch {
+        return { reachable: false, dnsError: true, ips: [], open: [] };
+    }
+    const ips = [...new Set(addresses.map((row) => row.address).filter(Boolean))];
+    if (ips.length === 0)
+        return { reachable: false, dnsError: true, ips: [], open: [] };
+    const checks = await Promise.all(ips.map(async (ip) => ({ ip, ok: await connectTcp(ip, port, timeoutMs) })));
+    const open = checks.filter((row) => row.ok).map((row) => row.ip);
+    return { reachable: open.length > 0, dnsError: false, ips, open };
+}
 class AutoBypass {
     deps;
     options;
@@ -102,11 +143,14 @@ class AutoBypass {
     stateFilePath;
     stateLoaded = false;
     retryTimers = new Set();
+    tcpReachable;
+    engineWasRunning = false;
     constructor(deps) {
         this.deps = deps;
         this.options = { ...DEFAULT_OPTIONS, ...(deps.options ?? {}) };
         this.filePath = node_path_1.default.join(deps.projectRoot, ...AUTO_LIST_RELATIVE);
         this.stateFilePath = node_path_1.default.join(deps.projectRoot, "core", "auto-bypass.json");
+        this.tcpReachable = deps.tcpReachable ?? tcpReachable;
     }
     async loadState() {
         if (this.stateLoaded)
@@ -206,33 +250,73 @@ class AutoBypass {
             return null;
         }
     }
+    shouldRecheck(host, now) {
+        const outcome = this.outcomes.get(host);
+        if (!outcome)
+            return true;
+        const at = Date.parse(outcome.at ?? "");
+        const age = Number.isFinite(at) ? now - at : Infinity;
+        if (outcome.unreachable)
+            return age >= this.options.unreachableRetryMs;
+        if (outcome.failed)
+            return age >= this.options.failedRetryMs;
+        return false;
+    }
+    engineRunning() {
+        const pm = this.deps.processManager;
+        const status = typeof pm.currentStatus === "function" ? pm.currentStatus() : null;
+        return status ? status.state === "running" : pm.getStatus().then((s) => s.state === "running");
+    }
     async tick() {
+        if (this.deps.paused?.()) return;
         await this.loadState();
         const hosts = await this.readHosts();
         if (hosts === null)
             return;
+        const running = await this.engineRunning();
+        // Перепроверка выученных доменов — один раз на каждый запуск движка.
+        const started = running && !this.engineWasRunning && !this.processing;
+        this.engineWasRunning = running;
         if (!this.initialized) {
-            // Уже накопленные домены не перепроверяем при каждом запуске.
             this.known = new Set(hosts);
             this.initialized = true;
-            return;
         }
-        const nextKnown = new Set(hosts);
-        for (const host of nextKnown) {
-            if (this.known.has(host))
-                continue;
-            this.queue.push(host);
-            this.deps.onLog("info", `Авто-обход: движок обнаружил блокировку ${host} и добавил домен в авто-список`);
+        else {
+            const nextKnown = new Set(hosts);
+            for (const host of nextKnown) {
+                if (this.known.has(host))
+                    continue;
+                this.queue.push(host);
+                this.deps.onLog("info", `Авто-обход: движок обнаружил блокировку ${host} и добавил домен в авто-список`);
+            }
+            this.known = nextKnown;
         }
-        this.known = nextKnown;
-        void this.processQueue();
+        if (started) {
+            // Домены, выученные в прошлых сеансах, перепроверяем при запуске движка:
+            // без записи в outcomes (например, www.instagram.com) или с давней ошибкой.
+            const now = Date.now();
+            let queued = 0;
+            for (const host of hosts) {
+                if (!this.shouldRecheck(host, now) || this.queue.includes(host))
+                    continue;
+                this.queue.push(host);
+                queued += 1;
+            }
+            if (queued > 0)
+                this.deps.onLog("info", `Авто-обход: при запуске движка перепроверю выученные домены (${queued})`);
+        }
+        // Пока движок выключен, очередь ждёт его запуска.
+        if (running && this.queue.length > 0)
+            void this.processQueue();
     }
     async processQueue() {
+        if (this.deps.paused?.()) return;
         if (this.processing)
             return;
         this.processing = true;
         try {
             while (this.queue.length > 0) {
+                if(this.deps.paused?.())break;
                 const host = this.queue.shift();
                 if (!host)
                     continue;
@@ -261,7 +345,9 @@ class AutoBypass {
         await sleep(this.options.startDelayMs);
         const status = await this.deps.processManager.getStatus();
         if (status.state !== "running") {
-            this.deps.onLog("warn", `Авто-обход: движок не запущен, проверка ${host} отложена`);
+            this.deps.onLog("info", `Авто-обход: движок не запущен, проверка ${host} отложена`);
+            if (!this.queue.includes(host))
+                this.queue.unshift(host);
             return;
         }
         const first = await this.probe(host);
@@ -272,6 +358,14 @@ class AutoBypass {
         }
         if (isDnsFailure(first.error)) {
             this.deps.onLog("info", `Авто-обход: ${host} не резолвится в DNS — пропускаю`);
+            return;
+        }
+        const reach = await this.tcpReachable(host, 443, this.options.tcpProbeTimeoutMs).catch(() => null);
+        if (reach && !reach.dnsError && reach.ips?.length && !reach.reachable) {
+            this.cooldowns.set(host, Date.now());
+            this.recordOutcome(host, { profileId: status.profileId, profileName: status.profileName, at: new Date().toISOString(), tuned: false, unreachable: true });
+            const ips = reach.ips.slice(0, 4).join(", ");
+            this.deps.onLog("warn", `Авто-обход: ${host} — TCP-соединение не устанавливается (${ips}). Похоже на блокировку по IP или проблему DNS: обход DPI не поможет, нужен VPN или другой DNS. Перебор стратегий пропущен`);
             return;
         }
         if (this.options.deferWhileGaming) {
@@ -291,7 +385,7 @@ class AutoBypass {
             this.deps.onLog("warn", `Авто-обход: ${host} всё ещё недоступен, но лимит автоподбора на сессию исчерпан`);
             return;
         }
-        await this.findStrategy(host, status);
+        if(!this.deps.paused?.())await this.findStrategy(host, status);
     }
     async pickCandidates(initialProfileId) {
         const profiles = await this.deps.profiles.list();
@@ -323,6 +417,7 @@ class AutoBypass {
         let solved = null;
         for (const candidate of candidates) {
             const check = await this.deps.processManager.getStatus();
+            if(this.deps.paused?.())break;
             if (check.state !== "running" || check.profileId !== currentId) {
                 this.deps.onLog("info", "Авто-обход: автоподбор прерван — профиль или состояние движка изменились");
                 return;
@@ -343,6 +438,7 @@ class AutoBypass {
                 return;
             }
             const result = await this.probe(host);
+            if(this.deps.paused?.())break;
             if (result.status === "ok") {
                 solved = candidate;
                 break;
@@ -365,7 +461,7 @@ class AutoBypass {
         }
         this.recordOutcome(host, { profileId: originalId, profileName: initial.profileName, at: new Date().toISOString(), tuned: false, failed: true });
         const current = await this.deps.processManager.getStatus();
-        if (current.state === "running" && current.profileId === currentId) {
+        if (currentId!==originalId && current.state === "running" && current.profileId === currentId) {
             try {
                 await this.deps.processManager.start(originalId);
                 this.deps.onLog("warn", `Авто-обход: не удалось открыть ${host} ни одной из стратегий, возвращён профиль «${initial.profileName ?? originalId}»`);

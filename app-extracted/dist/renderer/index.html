@@ -8,10 +8,64 @@
     />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>PhantomZaiq</title>
-    <script type="module" crossorigin src="./assets/index-DwsBoaAj.js"></script>
+    <script type="module" src="./start.js"></script>
     <link rel="stylesheet" crossorigin href="./assets/index-BFHPd8ib.css">
+    <link rel="stylesheet" href="./interface.css">
+    <link rel="stylesheet" href="./workspace.css">
+    <link rel="stylesheet" href="./v2/main.css">
+    <script defer src="./workspace.js"></script>
   </head>
   <body class="bg-[#0a0612] text-slate-100 antialiased">
     <div id="root"></div>
+    <button id="center-open" title="Центр управления (Ctrl+,)" aria-haspopup="dialog">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M5 10a7 7 0 0 1 14 0c0 3 2 6 2 7H3c0-1 2-4 2-7ZM10 21h4"/></svg>
+      <span>Центр</span><b hidden></b>
+    </button>
+    <dialog id="center" aria-labelledby="center-title">
+      <header><h2 id="center-title">Центр управления</h2><button id="dismiss" aria-label="Закрыть">✕</button></header>
+      <nav aria-label="Разделы центра">
+        <button data-section="preferences">Параметры</button>
+        <button data-section="inbox">Уведомления</button>
+        <button data-section="tools">Проверки</button>
+      </nav>
+      <section id="preferences">
+        <label><span>Играю<small>Блокирует перезапуск и тест профилей. Остановка доступна.</small></span><input type="checkbox" data-setting="gameMode"></label>
+        <label>Сворачивать в трей<input type="checkbox" data-setting="minimizeToTray"></label>
+        <label>При закрытии скрывать в трей<input type="checkbox" data-setting="closeToTray"></label>
+        <label>Оформление<select id="theme"><option value="dark">Тёмное</option><option value="light">Светлое</option><option value="system">Как в Windows</option></select></label>
+        <label>Масштаб<select id="scale"><option>90%</option><option>100%</option><option>110%</option><option>120%</option></select></label>
+        <label>Анимации<input type="checkbox" id="motion"></label>
+        <p>Ctrl+1…6 — разделы · Ctrl+K — команды · Ctrl+, — центр · Esc — закрыть</p>
+      </section>
+      <section id="inbox" hidden>
+        <label>Не беспокоить<input type="checkbox" data-setting="quiet"></label>
+        <label>Звук уведомлений в окне<input type="checkbox" id="sound"></label>
+        <label>Позиция<select id="corner"><option value="bottom">Внизу справа</option><option value="top">Вверху справа</option></select></label>
+        <label>Длительность<select id="duration"><option value="0">Стандартная</option><option value="3">3 секунды</option><option value="6">6 секунд</option><option value="10">10 секунд</option></select></label>
+        <div class="center-row"><h3>За этот сеанс</h3><button id="clear-inbox">Очистить</button></div>
+        <ol id="events"></ol>
+      </section>
+      <section id="tools" hidden>
+        <h3>Доступность сайтов</h3>
+        <p>Проверяется ответ HTTPS. Результат не показывает доступность игровых серверов.</p>
+        <div class="center-row"><select id="target" aria-label="Сервис">
+          <option value="www.fortnite.com">Fortnite</option><option value="www.tiktok.com">TikTok</option>
+          <option value="discord.com">Discord</option><option value="store.steampowered.com">Steam</option>
+          <option value="store.epicgames.com">Epic Games</option><option value="www.instagram.com">Instagram</option>
+        </select><button id="probe">Проверить</button></div>
+        <output id="result"></output>
+        <h3>Доступность по профилям</h3>
+        <p>Доля успешных запросов за последние 24 часа работы. Новых тестов не запускает.</p>
+        <ol id="ranking"></ol>
+        <h3>Диагностика</h3>
+        <p>JSON: версия Windows, память основного процесса, число адаптеров, состояние службы, события без текста и результаты проверок.</p>
+        <button id="export-report">Сохранить отчёт</button>
+        <h3>Обновления PhantomZaiq</h3>
+        <p>По запросу проверяет последний опубликованный релиз на GitHub. Установка вручную.</p>
+        <div class="center-row"><button id="release">Проверить версию</button><button id="download" hidden>Открыть релиз ↗</button></div>
+        <output id="release-info"></output>
+      </section>
+      <output id="center-error" role="alert"></output>
+    </dialog>
   </body>
 </html>

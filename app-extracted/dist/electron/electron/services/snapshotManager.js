@@ -99,6 +99,7 @@ class SnapshotManager {
             "config/presets.json",
             "config/targets.json",
             "core/settings.json",
+            "core/profiles.json",
         ];
         const files = relativeCandidates.filter((relative) => (0, node_fs_1.existsSync)(node_path_1.default.join(this.projectRoot, relative)));
         const listsDir = node_path_1.default.join(this.projectRoot, "runtime", "lists");

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 700 190" preserveAspectRatio="none" fill="none">
+  <defs>
+    <linearGradient id="tint">
+      <stop stop-color="#846aff"/><stop offset=".48" stop-color="#ac8bff"/><stop offset=".76" stop-color="#d5cdff"/><stop offset="1" stop-color="#997aff"/>
+    </linearGradient>
+    <g id="band" stroke="url(#tint)" stroke-width=".8">
+      <path d="M0 113C260 248 240 -50 477 80S628 110 740 52"/>
+      <path d="M0 118C260 246 240 -41 477 82S628 105 740 47"/>
+      <path d="M0 123C260 244 240 -32 477 84S628 100 740 42"/>
+      <path d="M0 128C260 242 240 -23 477 86S628 95 740 37"/>
+      <path d="M0 133C260 240 240 -14 477 88S628 90 740 32"/>
+      <path d="M0 138C260 238 240 -5 477 90S628 85 740 27"/>
+    </g>
+  </defs>
+  <use xlink:href="#band" opacity=".65"/>
+  <use xlink:href="#band" transform="translate(0 17)" opacity=".37"/>
+  <use xlink:href="#band" transform="translate(0 34)" opacity=".19"/>
+  <use xlink:href="#band" transform="translate(0 200) scale(1 -1)" opacity=".26"/>
+  <path stroke="#e9ddff" stroke-width="2.5" stroke-linecap="round" d="M284 35h.1m46 112h.1M372 66h.1m224 -40h.1m65 113h.1M622 115h.1M677 40h.1"/>
+</svg>

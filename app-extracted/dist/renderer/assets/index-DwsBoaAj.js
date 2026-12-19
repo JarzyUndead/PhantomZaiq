@@ -388,8 +388,8 @@ function PzExtras({onNavigate:o}){
       l.jsxs("div",{className:"pz-btn-row",children:[
         rState==="ok"
           ? l.jsx("button",{type:"button",className:`pz-btn${rt.bypassEnabled?"":" primary"}`,disabled:busy!=="",onClick:()=>void act("rt",()=>api.router.toggle()),children:busy==="rt"?"…":rt.bypassEnabled?"Выключить обход":"Включить обход"})
-          : l.jsx("button",{type:"button",className:"pz-btn primary",disabled:busy!=="",onClick:()=>void act("rt",async()=>{const cfg=await api.router.configGet();return cfg.enabled?api.router.test():{state:"disabled",host:cfg.host}}),children:busy==="rt"?"…":rState==="disabled"?"Настроить":"Проверить"}),
-        l.jsx("button",{type:"button",className:"pz-btn ghost",onClick:()=>openWidget("gear"),children:"Мастер роутера"})
+          : rState!=="disabled"&&l.jsx("button",{type:"button",className:"pz-btn primary",disabled:busy!=="",onClick:()=>void act("rt",async()=>{const cfg=await api.router.configGet();return cfg.enabled?api.router.test():{state:"disabled",host:cfg.host}}),children:busy==="rt"?"…":"Проверить"}),
+        l.jsx("button",{type:"button",className:rState==="disabled"?"pz-btn primary":"pz-btn ghost",onClick:()=>openWidget("gear"),children:rState==="disabled"?"Настроить":"Мастер роутера"})
       ]})
     ]}),
     l.jsxs("section",{className:"pz-panel",children:[

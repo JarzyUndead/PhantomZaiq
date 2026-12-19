@@ -1,0 +1,23 @@
+{
+  "name": "phantomzaiq-ui",
+  "version": "3.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "test": "playwright test"
+  },
+  "dependencies": {
+    "lucide-react": "0.468.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.55.0",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "rcedit": "^5.0.2",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.0"
+  }
+}

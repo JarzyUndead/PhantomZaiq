@@ -2,6 +2,7 @@
 
 Запуск: python scripts/apply_icons.py [путь к 1024x1024 png]
 """
+import os
 import sys
 from pathlib import Path
 from PIL import Image, ImageEnhance, ImageOps
@@ -10,9 +11,10 @@ FORK = Path(__file__).resolve().parent.parent
 ASSETS = FORK / "resources" / "assets"
 RENDERER_ASSETS = FORK / "app-extracted" / "dist" / "renderer" / "assets"
 LOGO_MARK = RENDERER_ASSETS / "logo-mark-B9eUfk3-.png"
-DEFAULT_ART = Path(r"C:\Users\egorv\Downloads\PhantomZaiq_from_original_artwork.png")
 
-ART = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_ART
+ART = Path(sys.argv[1] if len(sys.argv) > 1 else os.environ.get("PZ_ICON_ART", ""))
+if not str(ART) or not ART.is_file():
+    raise SystemExit("Укажите путь к PNG 1024x1024: python scripts/apply_icons.py <файл> (или переменная PZ_ICON_ART)")
 
 
 def save_png(img, path, size):
@@ -45,7 +47,7 @@ def main():
 
     save_png(art, LOGO_MARK, 256)
 
-    installed_assets = Path(r"C:\Users\egorv\Desktop\Zaiq\resources\assets")
+    installed_assets = Path(os.environ.get("PZ_INSTALLED_DIR", Path.home() / "Desktop" / "Zaiq")) / "resources" / "assets"
     if installed_assets.exists():
         save_png(art, installed_assets / "icon.png", 512)
         save_ico(art, installed_assets / "icon.ico")

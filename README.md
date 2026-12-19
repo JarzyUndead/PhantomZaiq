@@ -3,43 +3,127 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/JarzyUndead/PhantomZaiq/releases/latest"><img src="https://img.shields.io/badge/version-1.1-a06be8?style=for-the-badge" alt="version" /></a>
+  <a href="docs/RELEASE_NOTES_v3.0.0.md"><img src="https://img.shields.io/badge/version-3.0.0-a06be8?style=for-the-badge" alt="version" /></a>
   <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-a06be8?style=for-the-badge&logo=windows11&logoColor=white" alt="Windows" />
   <a href="https://github.com/zaibat228"><img src="https://img.shields.io/badge/fork%20of-Zaiq-a06be8?style=for-the-badge" alt="fork of Zaiq" /></a>
+  <img src="https://img.shields.io/badge/zapret2-v1.0.9-a06be8?style=for-the-badge" alt="zapret2" />
   <img src="https://img.shields.io/badge/Telegram%20proxy-TgWsProxy%201.12.0-a06be8?style=for-the-badge&logo=telegram&logoColor=white" alt="TgWsProxy" />
   <a href="https://github.com/JarzyUndead"><img src="https://img.shields.io/badge/author-JarzyUndead-a06be8?style=for-the-badge&logo=github&logoColor=white" alt="author" /></a>
 </p>
 
 # PhantomZaiq
 
-**PhantomZaiq** — форк приложения **Zaiq** для Windows: авто-обход DPI-блокировок для сайтов и игр, встроенный Telegram-прокси (TgWsProxy) и управление обходом на роутере по SSH.
+**PhantomZaiq** — форк приложения **Zaiq** для Windows 10/11 x64: авто-обход DPI-блокировок для сайтов и игр на движке **zapret2 v1.0.9** (winws2 + WinDivert), встроенный **Telegram-прокси** (TgWsProxy), управление обходом на роутере по SSH, современный интерфейс на React + TypeScript и подробная сетевая диагностика.
+
+[**Скачать последнюю версию**](https://github.com/JarzyUndead/PhantomZaiq/releases/latest) · [Что нового в 3.0.0](docs/RELEASE_NOTES_v3.0.0.md) · [Changelog](docs/CHANGELOG.md) · [Техническая документация](docs/TECHNICAL.md) · [Участие](CONTRIBUTING.md)
 
 > **Разработчик форка:** [JarzyUndead](https://github.com/JarzyUndead)
-> **Оригинальный проект:** Zaiq — автор [Andrey Morozov (andmz)](https://github.com/zaibat228) · [GitHub](https://github.com/zaibat228) · [Telegram-канал Zaiq](https://t.me/+Jg22yTt0EhwyMjli). PhantomZaiq сделан на базе оригинального Zaiq; авторство и оригинальная лицензия сохранены.
+> **Оригинальный проект:** Zaiq — автор [Andrey Morozov (andmz)](https://github.com/zaibat228) · [GitHub](https://github.com/zaibat228) · [Telegram-канал Zaiq](https://t.me/+Jg22yTt0EhwyMjli)
+> PhantomZaiq сделан на базе оригинального Zaiq; авторство, оригинальная лицензия и упоминание автора сохранены.
+
+---
+
+## 🆕 Что нового в 3.0.0
+
+- **Автоподбор перепроверяет выученные домены.** При каждом запуске движка `AutoBypass` проверяет домены из `list-auto.txt`, для которых нет записи в `auto-bypass.json` (например, `www.instagram.com`), и домены с давней ошибкой. Успешные домены зря не дёргаются, а очередь ждёт запуска движка, если он ещё выключен.
+- **Проверка TCP-доступности IP перед перебором стратегий.** Если ни один IP домена не принимает TCP-соединение на порту 443, движок не перезапускается: в журнал пишется понятная причина (блокировка по IP или проблема DNS), а в `auto-bypass.json` сохраняется признак `unreachable`. В списке кандидатов `Stealth II` и `Stealth III` подняты выше.
+- **Диагностика Instagram различает «IP недоступен».** В `Сеть → Обрывы связи и Instagram` при недоступном IP показывается адрес из DNS и пояснение, что обход DPI не поможет и нужен VPN или другой DNS. Если TCP соединяется, а TLS/HTTPS нет — это по-прежнему зона ответственности обхода.
+- **Домены Instagram / Facebook (Meta)** (`instagram.com`, `cdninstagram.com`, `facebook.com`, `fbcdn.net`) добавлены в `list-popular.txt` и обходятся сразу, не дожидаясь автодетектора.
+
+Подробности — в [RELEASE_NOTES_v3.0.0.md](docs/RELEASE_NOTES_v3.0.0.md) и [CHANGELOG.md](docs/CHANGELOG.md).
 
 ---
 
 ## ✨ Возможности
 
-- 🚀 **Авто-обход сайтов**: движок zapret2 v1.0.9 сам определяет заблокированные домены через `--hostlist-auto` и подбирает рабочую стратегию обхода.
-- 🎮 **Игры и анти-читы**: игровые TCP/UDP-правила, исключение процессов популярных анти-читов (EAC, BattlEye, Vanguard, FACEIT и др.), безопасные фейковые пакеты (`badsum`, `tcp_ts`).
-- ✈️ **Встроенный Telegram-прокси**: [TgWsProxy v1.12.0](https://github.com/Flowseal/tg-ws-proxy) (Flowseal, MIT) запускается вместе с приложением; в настройках ⚙ можно менять порт, автозапуск, копировать ссылку и перезапускать прокси.
-- 🌐 **Готовый список Telegram / X (Twitter)**: `telegram.org`, `t.me`, `x.com`, `twitter.com`, `twimg.com`, `t.co` и их поддомены обходятся сразу, не дожидаясь автодетектора.
-- 🛠 **Кнопка «Роутер»**: управление обходом на роутере по SSH, автоопределение модели роутера и проверка наличия SSH. Для OpenWrt/Entware — готовый помощник `zaiq-router`.
-- 🎨 **Фиолетовая тема и иконка-призрак**: полностью обновлённый интерфейс, иконки, установщик и страница «О приложении».
-- 🖥 **Обновлённый dashboard (1.1)**: широкий экран без пустого пространства, hero-карточка со статистикой, сетка «История + Сервисы», карточки Telegram-прокси, роутера и быстрых действий.
-- ⚡ **Оптимизация**: `app.asar` уменьшен с ~29 МБ до ~2.6 МБ, ускорен запуск и снижена фоновая нагрузка.
-- 📦 **Красивый установщик**: `PhantomZaiq-Setup-1.1.exe` в фиолетовом стиле (NSIS MUI2) с ярлыками, деинсталлятором и сохранением пользовательских списков при обновлении.
+### 🚀 Обход DPI и автоподбор стратегий
+
+- **Движок zapret2 v1.0.9** (`winws2` + WinDivert 2.2.2), 25 встроенных пресетов, включая «Авто-обход (сайты и игры)» (выбран по умолчанию).
+- **Авто-детектор блокировок (`--hostlist-auto`)**: движок сам определяет заблокированный домен и дописывает его в `list-auto.txt`, после чего применяет стратегию обхода.
+- **AutoBypass**: следит за авто-списком, проверяет доступность новых и выученных доменов, при необходимости перебирает до 8 профилей-кандидатов (включая `Stealth II`, `Nimbus`, `Cascade`, `Lab`), сохраняет рабочий профиль, возвращает исходный при неудаче. Есть пауза 10 минут на повторный подбор, лимит 12 подборов за сессию и откладывание перебора на 5 минут, если запущена игра или запись трансляции.
+- **Защита от ложного перебора**: проверка TCP:443 по всем IP домена (2,5 с) — при недоступном IP перебор стратегий не запускается, а в журнал пишется причина.
+- **Игровые профили**: `GameFilter TCP` / `GameFilter UDP` (известные процессы, `badsum` для UDP и `tcp_ts` для TCP) и пустой профиль `Anti-Cheat (без вмешательства)` для процессов популярных анти-читов (EAC, BattlEye, Vanguard, FACEIT, ESEA, PunkBuster, GameGuard, XignCode3, EA AntiCheat, Denuvo, Ricochet и др.).
+- **Пауза при AmneziaVPN и обрывах**: фоновые переключения профиля и авто-реакция приостанавливаются, пока активен адаптер AmneziaVPN (и минуту после отключения) или пока не отвечают оба контрольных сайта.
+
+### 🛡 Скрытый драйвер
+
+- Режим **«Драйвер: обычный / скрытый»** переключает движок на переименованную сборку WinDivert: служба `NetFltr01`, файл `NetFltr0164.sys`, DLL `NetFltr01.dll`, движок `zaiq-engine-stealth.exe`. Подписанный драйвер остаётся оригинальным (байт-в-байт), меняются только имена службы/файла/DLL и экспортов; при остановке движка служба скрытого драйвера останавливается.
+- Помогает, когда анти-чит или другая программа блокирует WinDivert по имени службы/файла/DLL. Это не обход ядровых проверок анти-читов — для игр с ядровыми анти-читами используйте отдельный шлюз/роутер.
+
+### 🌐 Списки доменов
+
+- `list-popular.txt` — готовый встроенный список **Telegram / X (Twitter) / Instagram / Facebook (Meta)**: домены и поддомены обходятся сразу, не дожидаясь автодетектора.
+- `list-main.txt`, `list-google.txt`, `list-exclude.txt` и пользовательские списки `*-user.txt`, редактируемые прямо в приложении (`Списки`).
+- Авто-список `list-auto.txt` — read-only, ведётся движком; приложение гарантирует его существование и не затирает выученные домены.
+
+### 📡 Сеть и диагностика
+
+- **Обрывы связи и Instagram** (`Сеть`, `Ctrl+5`): серия из 5 HTTPS-проверок `www.instagram.com`, `example.com` и `www.microsoft.com` с паузой 15 секунд. Стадии: `HTTP`, `DNS`, `IP недоступен` (TCP не устанавливается), `TLS`, `тайм-аут`, `нет ответа`. Журнал состояния адаптера AmneziaVPN — до 40 изменений за сеанс.
+- **Контроль соединения** (по желанию): наблюдение за `example.com` и `www.microsoft.com` с интервалом 30/60/300 с, журнал до 100 событий обрывов, экспорт JSON.
+- **IPv4 / IPv6**: раздельные HTTPS-проверки по каждому протоколу, показ MTU активных адаптеров.
+- **Трафик и качество связи**: счётчики Windows по адаптерам (Ethernet, Wi-Fi, VPN), график скорости, пинг до `1.1.1.1` (5 или 20 запросов), джиттер, процент пропусков, сводка последнего игрового сеанса, память по процессам Electron.
+- **Проверка доступности сервисов**: Discord, YouTube, Google, Cloudflare и публичные DNS (16 целей) с историей, категориями и рейтингом профилей за 1/7/30 дней.
+- **Диагностика**: журнал движка (до 2000 записей), сведения о драйвере и правах, аварийная остановка движка (`Ctrl+Alt+Z`), экспорт отчёта без секретов.
+
+### 🎨 Интерфейс
+
+- Современный интерфейс на **React + TypeScript** (Vite) с прежним классическим интерфейсом в качестве запасного (`?classic`).
+- Разделы: **Главная**, **Профили**, **Списки**, **Система** (Диагностика, Настройки, Помощь, О приложении), **Сеть**, **Параметры**. Переключение — `Ctrl+1…6`; командная палитра — `Ctrl+K`; центр управления — `Ctrl+,` / кнопка «Центр»; мини-режим — `Ctrl+M`.
+- **Семь палитр**: Phantom, Ocean, Matrix, Crimson, AMOLED, Arctic, Sakura — с предпросмотром и отменой, акцентный цвет, прозрачность, плотность карточек, энергосбережение, светлая/тёмная тема «как в Windows».
+- **Настройка главной**: перетаскивание и скрытие блоков, собственная обложка (PNG/JPEG/WebP до 10 МиБ, хранится локально), свечение кнопки питания, анимации появления.
+- **Русский и английский (бета)** языки интерфейса.
+- **Трей и окно**: запуск сразу в трей, программная отрисовка, автовыгрузка скрытого окна через 5/15/30 минут, явная выгрузка окна в трей, защита несохранённых черновиков.
+- **Режим «Играю»**: ручной или автоматический (по списку процессов игр) — блокирует перезапуск движка и фоновые проверки, отключает анимации и уведомления, показывает сводку трафика после выхода.
+- **Центр уведомлений** с историей, звуком и режимом «не беспокоить», проверка новой версии через GitHub, экспорт диагностического отчёта.
+
+### ✈️ Telegram-прокси и роутер
+
+- **TgWsProxy v1.12.0** (Flowseal, MIT) встроен в приложение: локальный MTProto-over-WebSocket прокси на `127.0.0.1:1443`, кнопка «Подключить Telegram» (ссылка `tg://proxy?...`), настройка порта и автозапуска, перезапуск, копирование ссылки. Быстрый доступ — в панели быстрых действий (плавающая кнопка слева от колонки уведомлений).
+- **Роутер по SSH**: переключение обхода на OpenWrt/Entware (`zaiq-router`), TOFU-проверка SSH-ключа, автоопределение модели роутера по веб-интерфейсу/SSH-баннеру/MAC (TP-Link, Keenetic, OpenWrt, ASUS, MikroTik, Zyxel, D-Link и др.), хранение пароля через Windows DPAPI. Инструкция — в [`router/README.md`](router/README.md).
+
+### 🛡 Надёжность, данные и обновления
+
+- Настройки пишутся последовательно и атомарно; при повреждении `settings.json` используется `.last-good`, параметры интерфейса — из `desktop-v2.json.bak`.
+- Снимки настроек, профилей и списков: ручные и ежедневная автокопия; восстановление из снимка.
+- Проверка целостности файлов по `integrity.json` и SHA-256 `PzMonitor.exe` перед запуском монитора.
+- Проверка SHA-256 скачанного установщика/архива без запуска файла.
+- **Portable-версия**: обновление и откат скриптом [`scripts/portable_update.py`](scripts/portable_update.py) с сохранением пользовательских данных.
+- Установщик NSIS сохраняет при обновлении `settings.json`, `profiles.json`, `list-auto.txt`, `list-*-user.txt`, `ipset-exclude-user.txt`.
+
+---
+
+## 🖼 Скриншоты
+
+| Главная | Сеть и диагностика |
+| --- | --- |
+| ![Главная](docs/screenshots/dashboard-3.0.0.png) | ![Сеть](docs/screenshots/network-3.0.0.png) |
+
+| Обрывы связи и Instagram | Журнал обрывов и IPv4/IPv6 |
+| --- | --- |
+| ![Проверка Instagram](docs/screenshots/connection-3.0.0.png) | ![Журнал обрывов](docs/screenshots/outages-3.0.0.png) |
+
+| Система и настройки | Настройка главной страницы |
+| --- | --- |
+| ![Система](docs/screenshots/system-3.0.0.png) | ![Редактор главной](docs/screenshots/editor-3.0.0.png) |
+
+| Своя обложка на главной | Светлая палитра Arctic |
+| --- | --- |
+| ![Обложка](docs/screenshots/custom-3.0.0.png) | ![Arctic](docs/screenshots/arctic-3.0.0.png) |
+
+> Скриншоты сделаны автоматическими тестами интерфейса с тестовыми данными (без запуска сетевого движка).
 
 ---
 
 ## 📥 Установка
 
-1. Скачайте **`PhantomZaiq-Setup-1.1.exe`** со страницы [**Releases**](https://github.com/JarzyUndead/PhantomZaiq/releases/latest).
-2. Запустите установщик, подтвердите UAC, примите лицензию и выберите папку установки (по умолчанию `C:\Program Files\PhantomZaiq`).
-3. Запустите **PhantomZaiq** от имени администратора.
+1. Скачайте последние файлы из [Releases](https://github.com/JarzyUndead/PhantomZaiq/releases/latest):
+   - **`PhantomZaiq-Setup-3.0.0.exe`** — установщик (NSIS, ~103 МБ);
+   - **`PhantomZaiq-Portable-3.0.0.zip`** — Portable-версия (~134 МБ);
+   - файлы **`.sha256`** — контрольные суммы для проверки.
+2. Запустите установщик, подтвердите UAC, примите лицензию и выберите папку (по умолчанию `C:\Program Files\PhantomZaiq`). Portable распакуйте в отдельную папку с правами записи.
+3. Запустите **PhantomZaiq** (приложение само запросит права администратора — они нужны сетевому движку и драйверу).
 
-> Требования: Windows 10/11 x64, права администратора (нужны сетевому движку с WinDivert).
+> **Требования:** Windows 10/11 x64, права администратора. Сборка не подписана — SmartScreen может показать предупреждение.
 
 <p align="center">
   <img src="docs/installer-preview.png" alt="Установщик PhantomZaiq" width="86%" />
@@ -49,83 +133,120 @@
 
 ## 🚀 Быстрый старт
 
-1. Запустите **PhantomZaiq** от имени администратора.
-2. На главной странице выберите профиль **«Авто-обход (сайты и игры)»** (он уже выбран по умолчанию) и нажмите **«Включить»**.
-3. Откройте нужный сайт. Первое обращение к заблокированному домену может завершиться ошибкой — движку нужно увидеть неудачную попытку, чтобы выучить домен. Обновите страницу — домен появится в `Списки → Авто-список`, и обход применится.
-4. Для **Telegram Desktop**:
-   - в плавающем виджете справа внизу убедитесь, что горит **«Telegram: прокси ВКЛ»**;
-   - нажмите **🔗** рядом — откроется Telegram с предложением подключить прокси `127.0.0.1:1443`, подтвердите.
-   - Если хотите настроить вручную: Настройки → Продвинутые → Прокси → MTProto, сервер `127.0.0.1`, порт `1443`, secret — из ссылки, которую открывает 🔗.
-5. Для **роутера** нажмите шестерёнку ⚙ в виджете: PhantomZaiq сам определит модель роутера и проверит SSH. Инструкция — в [`router/README.md`](router/README.md).
+1. Запустите **PhantomZaiq** от имени администратора. На главной выберите профиль **«Авто-обход (сайты и игры)»** и нажмите кнопку питания.
+2. Откройте нужный сайт. Первое обращение к неизвестному заблокированному домену может завершиться ошибкой — движок добавит домен в `Списки → Авто-список`, после чего обход применится. Обновите страницу.
+3. Если сайт не открывается через «Авто-обход», автоподбор сам переберёт профили при запуске движка. Найденный рабочий профиль сохраняется как активный. Ход виден в **Система → Диагностика → Журнал движка**.
+4. Если в `Сеть → Обрывы связи и Instagram` проверка показывает **«IP недоступен»**, значит DNS вернул недоступный IP: обход DPI не поможет — включите AmneziaVPN или смените DNS.
+5. **Telegram**: в панели быстрых действий (кнопка внизу справа, левее уведомлений) убедитесь, что прокси включён, и нажмите кнопку подключения — Telegram откроет ссылку `tg://proxy`. Порт и автозапуск настраиваются в **Параметры → Telegram-прокси**.
+6. **Роутер**: нажмите шестерёнку в панели быстрых действий — приложение определит роутер и проверит SSH. Инструкция — в [`router/README.md`](router/README.md).
 
 ---
 
-## 🖥 Скриншоты и интерфейс
+## ⌨️ Горячие клавиши
 
-| Главная страница | Списки | О приложении |
-| --- | --- | --- |
-| Тёмно-фиолетовая тема, профили, статус движка | Авто-список, Telegram / X, пользовательские списки | Авторы, лицензия, TgWsProxy, GitHub |
-
-*(Скриншоты основного окна можно добавить в `docs/screenshots/` после первой публикации.)*
-
-В правом нижнем углу окна находится плавающий виджет:
-
-- **Telegram: прокси ВКЛ/ВЫКЛ** + кнопка **🔗** — управление встроенным TgWsProxy и подключение Telegram;
-- **Роутер: ...** + кнопка **⚙** — состояние роутера, определение модели и настройка SSH.
-
----
-
-## 🧩 Что внутри
-
-| Компонент | Описание |
+| Клавиши | Действие |
 | --- | --- |
-| `PhantomZaiq.exe` | Electron-приложение с фиолетовой темой и иконкой-призраком |
-| `resources/runtime/bin/zaiq-engine.exe` | zapret2 v1.0.9 (winws2) + WinDivert — DPI-обход |
-| `resources/config/presets.json` | 25 пресетов, включая «Авто-обход (сайты и игры)» |
-| `resources/runtime/lists/list-popular.txt` | Встроенный список Telegram / X (Twitter) |
-| `resources/tgws/TgWsProxy.exe` | Telegram MTProto-over-WebSocket прокси v1.12.0 |
-| `resources/router/zaiq-router` | Помощник переключения обхода на OpenWrt/Entware |
-| `installer/` | Исходник установщика NSIS + графика |
+| `Ctrl+1` … `Ctrl+6` | Главная, Профили, Списки, Система, Сеть, Параметры |
+| `Ctrl+K` | Командная палитра |
+| `Ctrl+M` | Мини-режим (компактное окно поверх других) |
+| `Ctrl+,` | Центр управления |
+| `Ctrl+Alt+Z` (резерв: `Ctrl+Shift+Z`, `Ctrl+Alt+Shift+Z`) | Аварийная остановка сетевого движка |
+| `Ctrl+Alt+P/Q/J/M` | Настраиваемое сочетание для показа окна (Параметры → Внешний вид) |
 
-Подробное техническое описание изменений форка — в [`docs/TECHNICAL.md`](docs/TECHNICAL.md).
+---
+
+## 📂 Где хранятся данные
+
+| Что | Где |
+| --- | --- |
+| Настройки движка | `resources\core\settings.json` (+ `.last-good`) |
+| Пользовательские профили | `resources\core\profiles.json` |
+| Изученные домены и исходы автоподбора | `resources\runtime\lists\list-auto.txt`, `resources\core\auto-bypass.json` |
+| История проверок | `resources\core\history.json` |
+| Снимки настроек и списков | `resources\core\snapshots\` |
+| Настройки роутера (пароль зашифрован DPAPI) | `resources\core\router.json` |
+| Настройки Telegram-прокси | `resources\core\tgws.json`, `resources\tgws\TgWsProxy_data\` |
+| Параметры интерфейса (темы, трей, язык, обложка) | `%APPDATA%\PhantomZaiq\desktop-v2.json` (+ `.bak`, `.previous`) |
+| Журнал обрывов | `%APPDATA%\PhantomZaiq\outages.json` |
+| Portable-данные | `resources\portable-data\` |
+
+Установщик сохраняет пользовательские файлы (`settings.json`, `profiles.json`, `list-auto.txt`, `list-*-user.txt`, `ipset-exclude-user.txt`) при обновлении. Перед экспериментами полезно сделать снимок в **Параметры → Данные и восстановление**.
 
 ---
 
 ## 🛠 Сборка из исходников
 
-> Для сборки нужны Node.js, Python 3 + Pillow, NSIS 3.11 и уже установленная рабочая копия приложения (Electron runtime берётся из неё).
+**Что нужно:** Windows 10/11 x64, Node.js 24+ и npm, Python 3.12+ с Pillow, NSIS 3.11 (ищется в `%LOCALAPPDATA%\Temp\opencode\nsis\nsis-3.11\makensis.exe`, `Program Files\NSIS` или передаётся параметром `-Makensis`), папка с готовой средой Electron (например, установленная копия PhantomZaiq или `Desktop\Zaiq`) для упаковки установщика.
 
 ```powershell
+# 1. Зависимости
 cd app-extracted
-npm install --omit=dev        # ssh2 (рендерер уже собран в dist/renderer)
+npm install --omit=dev --ignore-scripts --no-audit --no-fund
+cd ..\ui
+npm ci
+npx playwright install chromium --only-shell
 cd ..
 
-# Проверка и упаковка app.asar + обновление установленной копии
-powershell -ExecutionPolicy Bypass -File scripts\build.ps1
+# 2. Сборка интерфейса, PzMonitor.exe, манифеста целостности, selftest и app.asar
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -NoDeploy
 
-# Сборка установщика PhantomZaiq-Setup-1.1.exe
-powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
+# 3. Тесты интерфейса (13 сценариев Playwright)
+npm --prefix ui test
+
+# 4. Установщик и Portable (режим -Release дополнительно запускает Playwright)
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Release -InstalledDir "C:\путь\к\Electron-среде"
+
+# 5. Проверка релиза и тесты Portable-обновления
+python scripts\check-release.py
+cd scripts; python -B test_portable_update.py; cd ..
+
+# Альтернатива: только пересобрать установщик из готового build\app.asar
+powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1 -SourceInstallDir "C:\путь\к\Electron-среде"
 ```
 
-Полезные скрипты:
+- `scripts\build.ps1` без `-NoDeploy`/`-Release` дополнительно копирует собранные файлы в `-InstalledDir` (по умолчанию `%USERPROFILE%\Desktop\Zaiq`) и, если доступна, в `Program Files\PhantomZaiq` (там обновление лучше ставить установщиком).
+- Для подписи установщика можно передать `-CertificateThumbprint <отпечаток>` в `build-installer.ps1`; без него сборка не подписана, SHA-256 считается после сборки.
+- Скрытый комплект драйвера пересобирается скриптом `python scripts\build-stealth-driver.py` (в репозитории уже лежат готовые `NetFltr01.dll`, `NetFltr0164.sys`, `zaiq-engine-stealth.exe`).
+- **CI:** [`.github/workflows/windows.yml`](.github/workflows/windows.yml) на каждый push/PR собирает интерфейс, `PzMonitor.exe`, манифест целостности, запускает `selftest` и Playwright, упаковывает `app.asar`. Ручной запуск с `installer=true` собирает установщик на self-hosted runner `phantomzaiq-build` (нужна переменная `PZ_RUNTIME`).
 
-- `scripts/patch-presets.mjs` — генерация/патч пресетов (авто-хостлист, игры, анти-читы, `list-popular`);
-- `scripts/rebrand-renderer.mjs`, `scripts/rebrand-electron.mjs` — ребрендинг и фиолетовая палитра;
-- `scripts/apply_icons.py` — установка иконки-арта во все форматы;
-- `scripts/make_installer_assets.py`, `scripts/make_docs_assets.py` — графика установщика и документации;
-- `scripts/selftest.js` — самопроверка логики без запуска движка.
+### Тесты
 
-Структура репозитория:
+| Команда | Что проверяет |
+| --- | --- |
+| `node scripts/selftest.js` | Пресеты и списки, скрытый драйвер, `AutoBypass` (включая новые сценарии 3.0.0), роутер, TgWsProxy, preload/main, ребрендинг, версии |
+| `node scripts/workspace-test.js` | Сервисы рабочего стола, настройки, история, обрывы, `connectivity` (стадия `tcp`), профили, снимки, DPAPI |
+| `npm --prefix ui test` | 13 сценариев Playwright с моделью IPC (включая пояснение «IP недоступен») |
+| `python scripts\check-release.py` | SHA-256 установщика и Portable, CRC ZIP, совпадение `app.asar`, `integrity.json` |
+| `python -B scripts\test_portable_update.py` | 6 тестов обновления/отката Portable (2.9.0 → 3.0.0 → 2.9.0) |
+
+---
+
+## 🗂 Структура репозитория
 
 ```
-app-extracted/        исходники Electron-части (dist/electron, dist/renderer)
-resources/            конфиги, списки, Lua-скрипты движка, TgWsProxy, иконки
-router/               zaiq-router и инструкция для кнопки «Роутер»
-installer/            installer.nsi, welcome.bmp, header.bmp, license.rtf
-scripts/              сборка, ребрендинг, генерация ассетов, self-test
-docs/                 баннеры, TECHNICAL.md, CHANGELOG.md, RELEASE_NOTES
-NOTICE.md             авторы и сторонние компоненты
+app-extracted/        Electron-часть: main.js, preload.js, services/*, собранный рендерер (classic + v2)
+ui/                   Исходники нового интерфейса (React + TypeScript + Vite) и Playwright-тесты
+resources/            Конфигурация (presets.json, targets.json), списки, Lua-скрипты, движок, драйверы, TgWsProxy, иконки
+router/               zaiq-router (OpenWrt/Entware) и инструкция для кнопки «Роутер»
+installer/            installer.nsi и графика установщика
+scripts/              Сборка, тесты, Portable-обновление, генерация ассетов, скрытый драйвер
+docs/                 README-графика, скриншоты, CHANGELOG, TECHNICAL, RELEASE_NOTES
+.github/              Workflow CI и шаблоны Issue
+NOTICE.md             Авторы и сторонние компоненты
+CONTRIBUTING.md       Правила участия и разработки
+SECURITY.md           Политика безопасности
 ```
+
+---
+
+## ⚠️ Ограничения
+
+- PhantomZaiq обходит **DPI/SNI-блокировки** (TLS/QUIC/HTTP). Блокировки по IP-адресу или на стороне сервера DPI-обходом не решаются — нужен прокси/VPN/шлюз. Если проверка Instagram показывает «IP недоступен», включите AmneziaVPN или смените DNS.
+- Первое обращение к неизвестному заблокированному домену может завершиться ошибкой: движку нужно увидеть неудачную попытку, чтобы выучить домен (или домен должен быть в `list-main` / `list-popular`).
+- Режим «Авто-обход» перехватывает весь TCP/UDP в обе стороны — нагрузка на CPU выше, чем у обычных пресетов.
+- Ядровые анти-читы (Vanguard, EAC, BattlEye и др.) могут реагировать на драйвер WinDivert; скрытый драйвер меняет только имена службы/файла/DLL и не является обходом ядровых проверок. Для игр с такими анти-читами используйте отдельный шлюз/роутер.
+- Приложение и движок не подписаны — Windows SmartScreen/UAC может показать предупреждение.
+- Используйте приложение ответственно и в соответствии с законодательством вашей страны.
 
 ---
 
@@ -135,30 +256,23 @@ NOTICE.md             авторы и сторонние компоненты
 - **Andrey Morozov (andmz)** — автор оригинального Zaiq — [GitHub](https://github.com/zaibat228) · [Telegram-канал Zaiq](https://t.me/+Jg22yTt0EhwyMjli)
 - **Flowseal** — автор [TgWsProxy](https://github.com/Flowseal/tg-ws-proxy) (MIT)
 - **bol-van** — автор [zapret2](https://github.com/bol-van/zapret2)
-- Сообществу zapret и разработчикам WinDivert/Electron/ssh2
+- Сообществу zapret и разработчикам WinDivert, Electron, React, ssh2
 
 Полный список — в [`NOTICE.md`](NOTICE.md).
 
----
-
 ## 📄 Лицензия
 
-Проект является форком Zaiq и распространяется на условиях оригинальной лицензии Zaiq, сохранённой в [`resources/assets/license.txt`](resources/assets/license.txt) и на странице «О приложении». Оригинальный автор — **Andrey Morozov (andmz)**; форк **PhantomZaiq** разработан **JarzyUndead** и использует собственное имя, логотип и оформление. Условия лицензий сторонних компонентов (TgWsProxy — MIT, zapret2, WinDivert, Electron и др.) сохраняются в силе.
-
-## ⚠️ Ограничения
-
-- PhantomZaiq обходит **DPI/SNI-блокировки**. Блокировки по IP-адресу или на стороне сервера DPI-обходом не решаются — нужен прокси/VPN/шлюз.
-- Ядровые анти-читы могут реагировать на драйвер WinDivert; для игр с такими анти-читами используйте отдельный шлюз/роутер с обходом.
-- Приложение и движок не подписаны — Windows SmartScreen может показать предупреждение.
-- Используйте приложение ответственно и в соответствии с законодательством вашей страны.
+Проект является форком Zaiq и распространяется на условиях оригинальной лицензии Zaiq, сохранённой в [`LICENSE`](LICENSE) и [`resources/assets/license.txt`](resources/assets/license.txt), а также на странице «О приложении». Оригинальный автор — **Andrey Morozov (andmz)**; форк **PhantomZaiq** разработан **JarzyUndead** и использует собственное имя, логотип и оформление. Условия лицензий сторонних компонентов (TgWsProxy — MIT, zapret2, WinDivert, Electron, React, ssh2 и др.) сохраняются в силе.
 
 ---
 
 <details>
 <summary><b>English summary</b></summary>
 
-**PhantomZaiq** is a fork of **Zaiq** by [JarzyUndead](https://github.com/JarzyUndead), based on the original Zaiq by Andrey Morozov (andmz). It provides automatic DPI bypass for websites and games (zapret2 v1.0.9), a built-in Telegram MTProto-over-WebSocket proxy ([TgWsProxy](https://github.com/Flowseal/tg-ws-proxy) v1.12.0, MIT), a Telegram/X domain preset, SSH-based router toggle with router auto-detection, a purple ghost-themed UI, and a custom NSIS installer.
+**PhantomZaiq** is a fork of **Zaiq** by [JarzyUndead](https://github.com/JarzyUndead), based on the original Zaiq by Andrey Morozov (andmz). It provides automatic DPI bypass for websites and games (zapret2 v1.0.9, 25 presets, 17 profiles in the auto-tune candidate order, per-domain auto-hostlist), a hidden WinDivert driver build (`NetFltr01`), a built-in Telegram MTProto-over-WebSocket proxy ([TgWsProxy](https://github.com/Flowseal/tg-ws-proxy) v1.12.0, MIT), a Telegram / X / Instagram domain preset, SSH-based router toggle with router auto-detection, a React + TypeScript UI with seven palettes, and detailed network diagnostics.
 
-Download the installer from [Releases](https://github.com/JarzyUndead/PhantomZaiq/releases/latest).
+**3.0.0 highlights:** auto-tune rechecks previously learned domains on every engine start and skips strategy search when no resolved IP accepts TCP:443 (logging an unreachable-IP cause); the Instagram comparison check reports an "IP unreachable" stage with the DNS address and explains that DPI bypass cannot help (VPN or another DNS is needed); Instagram/Facebook (Meta) domains were added to `list-popular.txt`.
+
+Download the installer or Portable archive from [Releases](https://github.com/JarzyUndead/PhantomZaiq/releases/latest). Build instructions and tests are in the Russian section above and in [`docs/TECHNICAL.md`](docs/TECHNICAL.md).
 
 </details>

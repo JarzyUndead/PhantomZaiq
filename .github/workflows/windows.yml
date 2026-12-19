@@ -1,0 +1,59 @@
+name: Windows checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      installer:
+        description: Build NSIS using the prepared Windows runtime
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --omit=dev --ignore-scripts --no-audit --no-fund
+        working-directory: app-extracted
+      - run: ./scripts/build.ps1 -NoDeploy
+      - run: npx playwright install chromium --only-shell
+        working-directory: ui
+      - run: npm test
+        working-directory: ui
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PhantomZaiq-asar
+          path: |
+            build/app.asar
+            resources/assets/PzMonitor.exe
+          if-no-files-found: error
+  installer:
+    if: github.event_name == 'workflow_dispatch' && inputs.installer && github.ref == 'refs/heads/main'
+    needs: package
+    runs-on: [self-hosted, Windows, phantomzaiq-build]
+    environment: windows-release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: PhantomZaiq-asar
+          path: .
+      - run: npm ci --ignore-scripts
+        working-directory: ui
+      - run: ./scripts/build-installer.ps1 -SourceInstallDir $env:PZ_RUNTIME
+      - run: echo "PZ_VERSION=$((Get-Content app-extracted/package.json -Raw | ConvertFrom-Json).version)" >> $env:GITHUB_ENV
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PhantomZaiq-installer
+          path: dist/PhantomZaiq-*-${{ env.PZ_VERSION }}.*
+          if-no-files-found: error

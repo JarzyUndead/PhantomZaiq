@@ -68,6 +68,27 @@ class ProfileStore {
             args: this.buildArgs(preset, enabled),
         };
     }
+    async importCopies(data) {
+        if (data?.version !== 1 || !Array.isArray(data.profiles) || !data.profiles.length ||
+            data.profiles.length>100 || JSON.stringify(data).length>512000)
+            throw Error("Ожидается файл с 1–100 профилями PhantomZaiq");
+        const presets = (0,config_1.loadPresets)(this.projectRoot);
+        const current = await this.readCustom();
+        const planned = [...current];
+        for(const raw of data.profiles){
+            const p=parseStoredProfile(raw);
+            if(!p || !p.name.trim() || p.name.length>64 || p.description.length>2048)
+                throw Error("Некорректный профиль");
+            const preset=(0,config_1.findPreset)(presets,p.basePresetId);
+            const enabled=this.filterEnabled(preset,p.enabledProfiles);
+            if(!enabled.length || enabled.length!==p.enabledProfiles.length)
+                throw Error("Профиль несовместим с установленными пресетами");
+            const now=new Date().toISOString();
+            planned.push({...p,id:await this.newId(planned),enabledProfiles:enabled,createdAt:now,updatedAt:now});
+        }
+        await this.persist(planned);
+        return planned.length-current.length;
+    }
     async clone(baseId, name) {
         const plans = await this.list();
         const base = plans.find((profile) => profile.id === baseId);
@@ -111,9 +132,9 @@ class ProfileStore {
             throw new Error("Название профиля не может быть пустым");
         if (name.length > 64)
             throw new Error("Название профиля слишком длинное");
-        const enabledSource = basePresetId !== current.basePresetId
+        const enabledSource = patch.enabledProfiles ?? (basePresetId !== current.basePresetId
             ? preset.profiles.map((profile) => profile.name)
-            : patch.enabledProfiles ?? current.enabledProfiles;
+            : current.enabledProfiles);
         const enabledProfiles = this.filterEnabled(preset, enabledSource);
         if (enabledProfiles.length === 0)
             throw new Error("Выберите хотя бы одну стратегию");

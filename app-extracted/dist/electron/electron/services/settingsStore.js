@@ -15,6 +15,9 @@ exports.DEFAULT_SETTINGS = {
     closeToTray: true,
     autoStart: false,
     autoStartEngine: false,
+    gameMode: false,
+    quiet: false,
+    stealthDriver: false,
     healthTimeoutMs: 4000,
     autoReaction: {
         enabled: false,
@@ -31,32 +34,39 @@ class SettingsStore {
         this.filePath = node_path_1.default.join(options.projectRoot, "core", "settings.json");
     }
     async load() {
-        if (!(0, node_fs_1.existsSync)(this.filePath))
-            return this.get();
-        try {
-            const raw = JSON.parse(await (0, promises_1.readFile)(this.filePath, "utf8"));
-            this.settings = normalizeSettings(raw);
-        }
-        catch {
-            this.settings = { ...exports.DEFAULT_SETTINGS, autoReaction: { ...exports.DEFAULT_SETTINGS.autoReaction } };
+        for (const file of [this.filePath,this.filePath+".last-good"]) {
+            try {
+                const raw=JSON.parse(await (0,promises_1.readFile)(file,"utf8"));
+                if (!isRecord(raw))continue;
+                this.settings=normalizeSettings(raw);
+                break;
+            } catch { /* use last known settings */ }
         }
         return this.get();
     }
     get() {
         return { ...this.settings, autoReaction: { ...this.settings.autoReaction } };
     }
-    async save(patch) {
-        this.settings = mergePatch(this.settings, patch);
-        await this.persist();
-        return this.get();
+    pending = Promise.resolve();
+    save(patch) {
+        const write = this.pending.then(async () => {
+            const next = mergePatch(this.settings, patch);
+            await this.persist(next);
+            this.settings = next;
+            return this.get();
+        });
+        this.pending = write.catch(() => {});
+        return write;
     }
     async saveAutoReaction(patch) {
         return this.save({ autoReaction: patch });
     }
-    async persist() {
+    async persist(next = this.settings) {
         await (0, promises_1.mkdir)(node_path_1.default.dirname(this.filePath), { recursive: true });
         const tempPath = `${this.filePath}.tmp`;
-        await (0, promises_1.writeFile)(tempPath, `${JSON.stringify(this.settings, null, 2)}\n`, "utf8");
+        await (0,promises_1.writeFile)(this.filePath+".last-good.tmp",JSON.stringify(this.settings),"utf8");
+        await (0,promises_1.rename)(this.filePath+".last-good.tmp",this.filePath+".last-good");
+        await (0, promises_1.writeFile)(tempPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
         await (0, promises_1.rename)(tempPath, this.filePath);
     }
 }
@@ -85,6 +95,9 @@ function mergePatch(base, patch) {
         closeToTray: patch.closeToTray ?? base.closeToTray,
         autoStart: patch.autoStart ?? base.autoStart,
         autoStartEngine: patch.autoStartEngine ?? base.autoStartEngine,
+        gameMode: typeof patch.gameMode === "boolean" ? patch.gameMode : base.gameMode,
+        quiet: typeof patch.quiet === "boolean" ? patch.quiet : base.quiet,
+        stealthDriver: typeof patch.stealthDriver === "boolean" ? patch.stealthDriver : base.stealthDriver,
         healthTimeoutMs: clamp(patch.healthTimeoutMs ?? base.healthTimeoutMs, 1000, 30000),
         autoReaction: mergeAutoReaction(base.autoReaction, patch.autoReaction ?? {}),
     };
@@ -98,6 +111,9 @@ function normalizeSettings(value) {
         closeToTray: typeof record["closeToTray"] === "boolean" ? record["closeToTray"] : undefined,
         autoStart: typeof record["autoStart"] === "boolean" ? record["autoStart"] : undefined,
         autoStartEngine: typeof record["autoStartEngine"] === "boolean" ? record["autoStartEngine"] : undefined,
+        gameMode: record.gameMode === true,
+        quiet: record.quiet === true,
+        stealthDriver: typeof record["stealthDriver"] === "boolean" ? record["stealthDriver"] : undefined,
         healthTimeoutMs: typeof record["healthTimeoutMs"] === "number" ? record["healthTimeoutMs"] : undefined,
         autoReaction: {
             enabled: typeof auto["enabled"] === "boolean" ? auto["enabled"] : undefined,

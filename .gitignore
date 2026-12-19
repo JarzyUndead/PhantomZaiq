@@ -7,6 +7,13 @@
 
 # node_modules (устанавливаются командой npm install в app-extracted)
 /app-extracted/node_modules/
+/ui/node_modules/
+/ui/test-results/
+/ui/playwright-report/
+/app-extracted/dist/renderer/v2/
+/resources/assets/PzMonitor.exe
+/resources/core/settings.json.last-good
+/app-extracted/integrity.json
 
 # Пользовательские данные и логи, создаваемые приложением
 /resources/core/router.json

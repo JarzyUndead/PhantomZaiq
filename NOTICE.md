@@ -27,6 +27,8 @@ PhantomZaiq создан на базе оригинального Zaiq с сох
 
 - **Electron** — MIT License (https://www.electronjs.org)
 - **ssh2** — MIT License (https://github.com/mscdex/ssh2)
-- **React / React DOM / lucide-react** — MIT License (используются в собранном рендерере)
+- **React / React DOM / lucide-react** — MIT License (исходники интерфейса в `ui/`, собранный рендерер в `app-extracted/dist/renderer/v2/`)
+- **TypeScript / Vite / Playwright** — лицензии MIT / ISC / Apache-2.0 (инструменты сборки и тестов интерфейса)
+- **PzMonitor.exe** — локальный помощник для счётчиков Windows, собирается из `scripts/Monitor.cs` компилятором .NET Framework 4.x
 
-Условия лицензий сторонних компонентов сохраняются в силе и не отменяются лицензией PhantomZaiq/Zaiq.
+Условия лицензий сторонних компонентов сохраняются в силе и не отменяются лицензией PhantomZaiq/Zaiq. Полный текст оригинальной лицензии Zaiq — в [`resources/assets/license.txt`](resources/assets/license.txt).

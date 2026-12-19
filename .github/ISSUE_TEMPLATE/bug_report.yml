@@ -6,12 +6,13 @@ body:
   - type: markdown
     attributes:
       value: |
-        Спасибо за сообщение! Приложите отчёт из раздела «Диагностика» PhantomZaiq и опишите шаги воспроизведения.
+        Спасибо за сообщение! Приложите отчёт из раздела «Система → Диагностика» (и при необходимости «Параметры → Данные и восстановление → Экспорт») и опишите шаги воспроизведения.
+        Если не открывается конкретный сайт — проверьте `Сеть → Обрывы связи и Instagram` (или `Система → Диагностика → Журнал движка`) и укажите, какая стадия: HTTP, DNS, IP недоступен, TLS или тайм-аут.
   - type: input
     id: version
     attributes:
       label: Версия PhantomZaiq
-      placeholder: "1.0"
+      placeholder: "3.0.0"
     validations:
       required: true
   - type: input
@@ -21,6 +22,14 @@ body:
       placeholder: "Windows 11 24H2"
     validations:
       required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Тип установки
+      options:
+        - "Установщик (Program Files)"
+        - "Portable"
+        - "Запуск из исходников"
   - type: textarea
     id: what
     attributes:
@@ -38,17 +47,18 @@ body:
     id: logs
     attributes:
       label: Логи / диагностика
-      description: Вставьте отчёт из раздела «Диагностика» или строки из «Журнала»
+      description: Вставьте отчёт из раздела «Диагностика», строки из «Журнала движка» или результат проверки Instagram (без паролей и личных данных)
       render: text
   - type: dropdown
     id: router
     attributes:
-      label: Используется ли функция «Роутер»
+      label: Используется ли функция «Роутер» или VPN
       options:
         - "Нет"
         - "Да, OpenWrt"
         - "Да, Keenetic/Entware"
         - "Да, другой роутер"
+        - "Да, AmneziaVPN"
   - type: checkboxes
     id: checks
     attributes:
@@ -56,5 +66,5 @@ body:
       options:
         - label: Запускал(а) PhantomZaiq от имени администратора
           required: true
-        - label: Проверил(а), что проблема не связана с блокировкой по IP или VPN
+        - label: Проверил(а), что проблема не связана с блокировкой по IP (стадия «IP недоступен») или VPN
           required: false

@@ -5,20 +5,20 @@ ManifestDPIAware true
 RequestExecutionLevel admin
 SetCompressor /SOLID lzma
 Name "PhantomZaiq"
-OutFile "..\dist\PhantomZaiq-Setup-1.1.exe"
+OutFile "..\dist\PhantomZaiq-Setup-${APP_VERSION}.exe"
 InstallDir "$PROGRAMFILES64\PhantomZaiq"
 InstallDirRegKey HKLM "Software\PhantomZaiq" "Install_Dir"
 BrandingText "PhantomZaiq · форк Zaiq · JarzyUndead"
 ShowInstDetails nevershow
 ShowUninstDetails nevershow
 
-VIProductVersion "1.1.0.0"
+VIProductVersion "${APP_VERSION}.0"
 VIAddVersionKey "ProductName" "PhantomZaiq"
 VIAddVersionKey "FileDescription" "Установщик PhantomZaiq"
 VIAddVersionKey "CompanyName" "JarzyUndead (fork of Zaiq by Andrey Morozov / andmz)"
 VIAddVersionKey "LegalCopyright" "© 2026 Andrey Morozov (andmz) · форк PhantomZaiq © 2026 JarzyUndead"
-VIAddVersionKey "FileVersion" "1.1.0.0"
-VIAddVersionKey "ProductVersion" "1.1"
+VIAddVersionKey "FileVersion" "${APP_VERSION}.0"
+VIAddVersionKey "ProductVersion" "${APP_VERSION}"
 
 !include "MUI2.nsh"
 !include "nsDialogs.nsh"
@@ -101,10 +101,12 @@ Section "PhantomZaiq" SecMain
   ; чтобы файлы WinDivert64.sys / WinDivert.dll не были заняты при обновлении.
   nsExec::ExecToLog 'taskkill /IM PhantomZaiq.exe /F /T'
   nsExec::ExecToLog 'taskkill /IM zaiq-engine.exe /F /T'
+  nsExec::ExecToLog 'taskkill /IM zaiq-engine-stealth.exe /F /T'
   nsExec::ExecToLog 'taskkill /IM TgWsProxy.exe /F /T'
   nsExec::ExecToLog 'sc stop WinDivert'
   nsExec::ExecToLog 'sc stop WinDivert1.4'
   nsExec::ExecToLog 'sc stop WinDivert2'
+  nsExec::ExecToLog 'sc stop NetFltr01'
   Sleep 1500
 
   ; Если файл драйвера всё ещё используется (например, зависший процесс),
@@ -118,6 +120,15 @@ Section "PhantomZaiq" SecMain
   ClearErrors
   Rename "$INSTDIR\resources\runtime\bin\WinDivert32.sys" "$INSTDIR\resources\runtime\bin\WinDivert32.sys.old"
   Delete /REBOOTOK "$INSTDIR\resources\runtime\bin\WinDivert32.sys.old"
+  ClearErrors
+  Rename "$INSTDIR\resources\runtime\bin\NetFltr01.dll" "$INSTDIR\resources\runtime\bin\NetFltr01.dll.old"
+  Delete /REBOOTOK "$INSTDIR\resources\runtime\bin\NetFltr01.dll.old"
+  ClearErrors
+  Rename "$INSTDIR\resources\runtime\bin\NetFltr0164.sys" "$INSTDIR\resources\runtime\bin\NetFltr0164.sys.old"
+  Delete /REBOOTOK "$INSTDIR\resources\runtime\bin\NetFltr0164.sys.old"
+  ClearErrors
+  Rename "$INSTDIR\resources\runtime\bin\zaiq-engine-stealth.exe" "$INSTDIR\resources\runtime\bin\zaiq-engine-stealth.exe.old"
+  Delete /REBOOTOK "$INSTDIR\resources\runtime\bin\zaiq-engine-stealth.exe.old"
 
   SetOutPath "$INSTDIR"
   File /r "stage\app\*"
@@ -148,7 +159,7 @@ Section "PhantomZaiq" SecMain
 
   WriteRegStr HKLM "Software\PhantomZaiq" "Install_Dir" "$INSTDIR"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhantomZaiq" "DisplayName" "PhantomZaiq"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhantomZaiq" "DisplayVersion" "1.1"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhantomZaiq" "DisplayVersion" "${APP_VERSION}"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhantomZaiq" "Publisher" "JarzyUndead (форк Zaiq; оригинал — Andrey Morozov / andmz)"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhantomZaiq" "DisplayIcon" "$INSTDIR\PhantomZaiq.ico"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhantomZaiq" "InstallLocation" "$INSTDIR"
@@ -162,8 +173,10 @@ SectionEnd
 Section "Uninstall"
   nsExec::ExecToLog 'taskkill /IM PhantomZaiq.exe /F /T'
   nsExec::ExecToLog 'taskkill /IM zaiq-engine.exe /F /T'
+  nsExec::ExecToLog 'taskkill /IM zaiq-engine-stealth.exe /F /T'
   nsExec::ExecToLog 'taskkill /IM TgWsProxy.exe /F /T'
   nsExec::ExecToLog 'sc stop WinDivert'
+  nsExec::ExecToLog 'sc stop NetFltr01'
   Sleep 1000
 
   Delete "$DESKTOP\PhantomZaiq.lnk"

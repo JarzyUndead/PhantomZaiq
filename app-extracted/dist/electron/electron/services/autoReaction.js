@@ -63,7 +63,10 @@ class AutoReaction {
         };
     }
     configure(patch) {
+        const interval=this.settings.intervalMs;
         this.settings = mergeSettings(this.settings, patch);
+        if (interval!==this.settings.intervalMs && this.timer!==null)
+            this.stop();
         if (this.settings.enabled)
             this.start();
         else
@@ -74,6 +77,7 @@ class AutoReaction {
         if (this.timer !== null)
             return;
         this.timer = setInterval(() => {
+            if(this.deps.paused?.())return;
             void this.checkNow().catch((error) => {
                 this.deps.onLog("error", `Авто-реакция: ошибка проверки — ${error instanceof Error ? error.message : String(error)}`);
             });
@@ -103,7 +107,7 @@ class AutoReaction {
             else {
                 this.consecutiveFailures = 0;
             }
-            if (this.settings.enabled &&
+            if (this.settings.enabled && !this.deps.paused?.() &&
                 this.consecutiveFailures >= this.settings.failureThreshold &&
                 this.cooldownPassed()) {
                 await this.react(report);
@@ -124,6 +128,7 @@ class AutoReaction {
         }
         if (this.settings.action === "restart" || this.settings.action === "restart-and-notify") {
             const status = await this.deps.processManager.getStatus();
+            if(this.deps.paused?.())return;
             if (status.state !== "running") {
                 this.deps.onLog("warn", "Авто-реакция: процесс не запущен, перезапуск пропущен");
                 return;

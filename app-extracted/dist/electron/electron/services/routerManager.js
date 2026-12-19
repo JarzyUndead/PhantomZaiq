@@ -357,20 +357,31 @@ class RouterManager {
                 if (this.loaded && mtime === this.loadedMtime)
                     return this.config;
                 const raw = JSON.parse(await (0, promises_1.readFile)(this.filePath, "utf8"));
+                if (raw.protectedCredentials) {
+                    if(!this.deps.safeStorage?.isEncryptionAvailable())throw Error("DPAPI unavailable");
+                    const decrypted=JSON.parse(this.deps.safeStorage.decryptString(Buffer.from(raw.protectedCredentials,"base64")));
+                    raw.password=decrypted.password;
+                    raw.passphrase=decrypted.passphrase;
+                }
                 this.config = normalizeConfig(raw);
+                this.locked=false;
                 this.loadedMtime = mtime;
                 this.loaded = true;
+                if(!raw.protectedCredentials && (this.config.password||this.config.passphrase) &&
+                    this.deps.safeStorage?.isEncryptionAvailable())await this.persist();
             }
             else {
                 if (!this.loaded)
                     this.config = { ...DEFAULT_ROUTER_CONFIG };
                 this.loaded = true;
                 this.loadedMtime = -1;
+                this.locked=false;
             }
         }
         catch {
-            if (!this.loaded)
-                this.config = { ...DEFAULT_ROUTER_CONFIG };
+            this.locked=true;
+            this.config = { ...DEFAULT_ROUTER_CONFIG,enabled:false };
+            this.deps.onLog("warn","Не удалось прочитать настройки роутера. Проверьте учётную запись Windows.");
         }
         return this.config;
     }
@@ -389,6 +400,7 @@ class RouterManager {
         };
     }
     async configure(patch) {
+        if(this.locked)throw Error("Настройки роутера заблокированы. Откройте приложение под исходной учётной записью Windows.");
         const current = this.getConfig();
         const record = typeof patch === "object" && patch !== null ? patch : {};
         const merged = { ...current };
@@ -415,7 +427,8 @@ class RouterManager {
         if (record.clearHostKey === true)
             merged.hostKey = "";
         this.config = normalizeConfig(merged);
-        await this.persist();
+        try { await this.persist(); }
+        catch(e){ this.config=current;throw e; }
         this.lastStatus = null;
         this.deps.onLog("info", `Роутер: настройки сохранены (${this.config.username}@${this.config.host}:${this.config.port})`);
         return this.getPublicConfig();
@@ -423,7 +436,16 @@ class RouterManager {
     async persist() {
         await (0, promises_1.mkdir)(node_path_1.default.dirname(this.filePath), { recursive: true });
         const tempPath = `${this.filePath}.tmp`;
-        await (0, promises_1.writeFile)(tempPath, `${JSON.stringify(this.config, null, 2)}\n`, "utf8");
+        const saved={...this.config};
+        if(this.deps.safeStorage && (saved.password||saved.passphrase)){
+            if(!this.deps.safeStorage.isEncryptionAvailable())throw Error("Windows DPAPI недоступен");
+            saved.protectedCredentials=this.deps.safeStorage.encryptString(JSON.stringify({
+                password:saved.password,passphrase:saved.passphrase
+            })).toString("base64");
+            delete saved.password;
+            delete saved.passphrase;
+        }
+        await (0, promises_1.writeFile)(tempPath, `${JSON.stringify(saved, null, 2)}\n`, "utf8");
         await (0, promises_1.rename)(tempPath, this.filePath);
         try {
             this.loadedMtime = (0, node_fs_1.statSync)(this.filePath).mtimeMs;

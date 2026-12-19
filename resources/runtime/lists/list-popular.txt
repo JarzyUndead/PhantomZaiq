@@ -1,4 +1,4 @@
-# PhantomZaiq: домены, которые часто блокируются DPI (Telegram, X/Twitter).
+# PhantomZaiq: домены, которые часто блокируются DPI (Telegram, X/Twitter, Instagram).
 # Обрабатываются сразу, не дожидаясь автодетектора. Поддомены покрываются автоматически.
 # Telegram
 telegram.org
@@ -25,3 +25,8 @@ twttr.net
 twitter.co
 ads-twitter.com
 twvideo.com
+# Instagram / Facebook (Meta)
+instagram.com
+cdninstagram.com
+facebook.com
+fbcdn.net

@@ -10,13 +10,21 @@ const node_path_1 = __importDefault(require("node:path"));
 const node_util_1 = require("node:util");
 const execFileAsync = (0, node_util_1.promisify)(node_child_process_1.execFile);
 const LOG_LIMIT = 2000;
+const LOG_CHARS = 1024 * 1024;
 const STOP_TIMEOUT_MS = 3000;
-const ENGINE_IMAGES = ["zaiq-engine.exe"];
+const ENGINE_IMAGES = ["zaiq-engine.exe", "zaiq-engine-stealth.exe"];
 const ENGINE_LABEL = "сетевой движок";
 const DRIVER_LABEL = "драйвер перехвата";
+const NORMAL_ENGINE = "zaiq-engine.exe";
+const STEALTH_ENGINE = "zaiq-engine-stealth.exe";
+// Службы WinDivert: обычная и скрытая (переименованная сборка NetFltr01).
+const DRIVER_SERVICES = ["WinDivert", "NetFltr01"];
 const MASK_RULES = [
+    [/zaiq-engine-stealth(?:\.exe)?/gi, ENGINE_LABEL],
     [/zaiq-engine\.exe/gi, ENGINE_LABEL],
     [/winws2?(?:\.exe)?/gi, ENGINE_LABEL],
+    [/netfltr01(?:64)?\.(?:dll|sys)/gi, DRIVER_LABEL],
+    [/netfltr01/gi, DRIVER_LABEL],
     [/windivert(?:64)?\.(?:dll|sys)/gi, DRIVER_LABEL],
     [/windivert/gi, DRIVER_LABEL],
 ];
@@ -76,6 +84,7 @@ class ProcessManager {
     duplicatePids = [];
     driver = { filePresent: false, serviceState: "unknown" };
     logs = [];
+    logChars = 0;
     logSequence = 0;
     stdoutBuffer = "";
     stderrBuffer = "";
@@ -88,6 +97,8 @@ class ProcessManager {
         this.onStatus = options.onStatus;
         this.onLog = options.onLog;
         this.prepare = options.prepare ?? null;
+        this.getSettings = options.getSettings ?? null;
+        this.stealthActive = false;
         void this.refreshDriver();
     }
     hasProcess() {
@@ -105,6 +116,7 @@ class ProcessManager {
     }
     clearLogs() {
         this.logs = [];
+        this.logChars = 0;
     }
     /** Публичная запись служебного сообщения в общий буфер логов. */
     log(level, message) {
@@ -118,6 +130,8 @@ class ProcessManager {
         return this.snapshot();
     }
     async start(profileId) {
+        if (this.child && this.getSettings?.()?.gameMode)
+            throw new Error("Перезапуск заблокирован режимом «Играю»");
         if (this.state === "starting" || this.state === "stopping") {
             throw new Error("Процесс находится в переходном состоянии, повторите попытку");
         }
@@ -125,12 +139,17 @@ class ProcessManager {
         if (this.child)
             await this.stop();
         const plan = await this.profiles.resolve(profileId);
-        if (!(0, node_fs_1.existsSync)(this.executable)) {
-            this.lastError = "Не найден модуль сетевого движка. Проверьте установку PhantomZaiq.";
+        const stealth = !!(this.getSettings?.()?.stealthDriver);
+        const executablePath = node_path_1.default.join(this.binDir, stealth ? STEALTH_ENGINE : NORMAL_ENGINE);
+        if (!(0, node_fs_1.existsSync)(executablePath)) {
+            this.lastError = stealth
+                ? "Не найден скрытый модуль сетевого движка. Переустановите PhantomZaiq."
+                : "Не найден модуль сетевого движка. Проверьте установку PhantomZaiq.";
             this.setState("error");
             this.appendLog("error", "system", this.lastError);
             return this.snapshot();
         }
+        this.stealthActive = stealth;
         const leftovers = await this.findEnginePids();
         this.duplicatePids = leftovers;
         for (const pid of leftovers) {
@@ -150,14 +169,14 @@ class ProcessManager {
             this.appendLog("error", "system", this.lastError);
             return this.snapshot();
         }
-        this.appendLog("info", "system", `Запуск: ${plan.profile.name} (${plan.preset.id}), аргументов: ${args.length}`);
+        this.appendLog("info", "system", `Запуск: ${plan.profile.name} (${plan.preset.id}), аргументов: ${args.length}${stealth ? " (скрытый драйвер)" : ""}`);
         this.presetId = plan.preset.id;
         this.presetName = plan.preset.name;
         this.profileId = plan.profile.id;
         this.profileName = plan.profile.name;
         this.lastError = null;
         this.setState("starting");
-        const child = (0, node_child_process_1.spawn)(this.executable, args, {
+        const child = (0, node_child_process_1.spawn)(executablePath, args, {
             cwd: this.binDir,
             windowsHide: true,
             stdio: ["ignore", "pipe", "pipe"],
@@ -230,15 +249,17 @@ class ProcessManager {
         this.setState("stopped");
         return this.snapshot();
     }
-    /** Останавливает службу драйвера WinDivert, чтобы файлы драйвера не оставались занятыми. */
+    /** Останавливает службы драйвера (WinDivert / NetFltr01), чтобы файлы драйвера не оставались занятыми. */
     async stopWinDivertService() {
         if (process.platform !== "win32")
             return;
-        try {
-            await execFileAsync("sc", ["stop", "WinDivert"], { windowsHide: true, timeout: 4000 });
-        }
-        catch {
-            // служба уже остановлена или не зарегистрирована
+        for (const name of DRIVER_SERVICES) {
+            try {
+                await execFileAsync("sc", ["stop", name], { windowsHide: true, timeout: 4000 });
+            }
+            catch {
+                // служба уже остановлена или не зарегистрирована
+            }
         }
     }
     /**
@@ -257,28 +278,30 @@ class ProcessManager {
                 actions.push(`Удалён зависший процесс сетевого движка (PID ${pid})`);
             }
         }
-        const before = await queryService("WinDivert");
+        let serviceFound = false;
         let serviceStopped = false;
-        if (before.found) {
-            actions.push(`${DRIVER_LABEL} найден`);
+        for (const name of DRIVER_SERVICES) {
+            const before = await queryService(name);
+            if (!before.found)
+                continue;
+            serviceFound = true;
+            actions.push(`${DRIVER_LABEL} найден (${name})`);
             if (before.running) {
-                await this.stopService("WinDivert", actions, DRIVER_LABEL);
-                serviceStopped = true;
+                await this.stopService(name, actions, DRIVER_LABEL);
             }
             else {
                 actions.push(`Служба ${DRIVER_LABEL} уже остановлена`);
             }
+            const after = await queryService(name);
+            if (before.running && !after.running)
+                serviceStopped = true;
         }
-        else {
+        if (!serviceFound)
             actions.push(`Служба ${DRIVER_LABEL} не зарегистрирована`);
-        }
-        const after = await queryService("WinDivert");
-        if (before.running && !after.running)
-            serviceStopped = true;
         await this.refreshDriver();
         return {
             killedPids,
-            serviceFound: before.found,
+            serviceFound,
             serviceStopped,
             actions,
             status: this.snapshot(),
@@ -332,16 +355,18 @@ class ProcessManager {
     }
     appendLog(level, stream, message) {
         this.logSequence += 1;
+        const text=sanitizeLogMessage(message);
         const entry = {
             id: this.logSequence,
             timestamp: new Date().toISOString(),
             level,
             stream,
-            message: sanitizeLogMessage(message),
+            message: text.length>8192 ? Buffer.from(text.slice(0,8191)).toString()+"…" : text,
         };
         this.logs.push(entry);
-        if (this.logs.length > LOG_LIMIT)
-            this.logs.splice(0, this.logs.length - LOG_LIMIT);
+        this.logChars+=entry.message.length;
+        while(this.logs.length>LOG_LIMIT||this.logChars>LOG_CHARS)
+            this.logChars-=this.logs.shift().message.length;
         this.onLog({ ...entry });
     }
     snapshot() {
@@ -367,18 +392,30 @@ class ProcessManager {
         this.onStatus(this.snapshot());
     }
     async refreshDriver() {
-        const filePresent = (0, node_fs_1.existsSync)(node_path_1.default.join(this.binDir, "WinDivert64.sys"))
+        const hasOriginal = (0, node_fs_1.existsSync)(node_path_1.default.join(this.binDir, "WinDivert64.sys"))
             && (0, node_fs_1.existsSync)(node_path_1.default.join(this.binDir, "WinDivert.dll"));
-        const service = await queryService("WinDivert");
+        const stealthAvailable = (0, node_fs_1.existsSync)(node_path_1.default.join(this.binDir, "NetFltr0164.sys"))
+            && (0, node_fs_1.existsSync)(node_path_1.default.join(this.binDir, "NetFltr01.dll"))
+            && (0, node_fs_1.existsSync)(node_path_1.default.join(this.binDir, STEALTH_ENGINE));
+        const filePresent = hasOriginal || stealthAvailable;
+        let found = false;
+        let running = false;
+        for (const name of DRIVER_SERVICES) {
+            const service = await queryService(name);
+            if (service.found)
+                found = true;
+            if (service.running)
+                running = true;
+        }
         let serviceState;
-        if (!service.found)
+        if (!found)
             serviceState = "absent";
-        else if (service.running)
+        else if (running)
             serviceState = "running";
         else
             serviceState = "stopped";
-        const next = { filePresent, serviceState };
-        if (next.filePresent !== this.driver.filePresent || next.serviceState !== this.driver.serviceState) {
+        const next = { filePresent, serviceState, stealthAvailable };
+        if (next.filePresent !== this.driver.filePresent || next.serviceState !== this.driver.serviceState || next.stealthAvailable !== this.driver.stealthAvailable) {
             this.driver = next;
             this.onStatus(this.snapshot());
         }
