@@ -14,3 +14,5 @@ installer/** -linguist-detectable
 router/** -linguist-detectable
 # Документация не участвует в статистике.
 docs/** linguist-documentation
+
+# Языки приложения: JavaScript (Electron main), TypeScript/TSX (React UI), CSS.
