@@ -7,6 +7,8 @@
   "gameMode": false,
   "quiet": false,
   "stealthDriver": false,
+  "dnsBypass": true,
+  "disabledCategories": [],
   "healthTimeoutMs": 4000,
   "autoReaction": {
     "enabled": false,

@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/RELEASE_NOTES_v3.0.0.md"><img src="https://img.shields.io/badge/version-3.0.0-a06be8?style=for-the-badge" alt="version" /></a>
+  <a href="docs/RELEASE_NOTES_v3.1.0.md"><img src="https://img.shields.io/badge/version-3.1.0-a06be8?style=for-the-badge" alt="version" /></a>
   <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-a06be8?style=for-the-badge&logo=windows11&logoColor=white" alt="Windows" />
   <a href="https://github.com/zaibat228/Zaiq"><img src="https://img.shields.io/badge/fork%20of-Zaiq-a06be8?style=for-the-badge" alt="fork of Zaiq" /></a>
   <a href="https://github.com/bol-van/zapret2"><img src="https://img.shields.io/badge/zapret2-v1.0.9-a06be8?style=for-the-badge" alt="zapret2" /></a>
@@ -15,7 +15,7 @@
 
 **PhantomZaiq** — форк приложения **Zaiq** для Windows 10/11 x64: авто-обход DPI-блокировок для сайтов и игр на движке **zapret2 v1.0.9** (winws2 + WinDivert), встроенный **Telegram-прокси** (TgWsProxy), управление обходом на роутере по SSH, современный интерфейс на React + TypeScript и подробная сетевая диагностика.
 
-[**Скачать последнюю версию**](https://github.com/JarzyUndead/PhantomZaiq/releases/latest) · [Что нового в 3.0.0](docs/RELEASE_NOTES_v3.0.0.md) · [Changelog](docs/CHANGELOG.md) · [Техническая документация](docs/TECHNICAL.md) · [Участие](CONTRIBUTING.md)
+[**Скачать последнюю версию**](https://github.com/JarzyUndead/PhantomZaiq/releases/latest) · [Что нового в 3.1.0](docs/RELEASE_NOTES_v3.1.0.md) · [Changelog](docs/CHANGELOG.md) · [Техническая документация](docs/TECHNICAL.md) · [Участие](CONTRIBUTING.md)
 
 > **Разработчик форка:** [JarzyUndead](https://github.com/JarzyUndead)
 > **Оригинальный проект:** Zaiq — автор [Andrey Morozov (andmz)](https://github.com/zaibat228) · [GitHub](https://github.com/zaibat228/Zaiq) · [Telegram-канал Zaiq](https://t.me/+Jg22yTt0EhwyMjli)
@@ -23,14 +23,31 @@
 
 ---
 
-## 🆕 Что нового в 3.0.0
+## 🆕 Что нового в 3.1.0
+
+Крупное обновление: в PhantomZaiq перенесены лучшие возможности оригинального **Zaiq 0.7.1** и добавлены улучшения.
+
+- **DNS-обход (DoH + NRPT + hosts).** Пока движок запущен, для доменов из `config/dns-bypass.json` (Instagram, Facebook, Threads, X, TikTok, Steam, Twitch, Epic, Riot, мессенджеры, соцсети, рабочие сервисы) временно подставляются рабочие IP: в приоритете AdGuard DoH (`94.140.14.14`), а Cloudflare и Google DoH используются как резерв (в РФ они могут отдавать региональные IP `157.240.205.x`, которые режет провайдер); ответы провайдеров не смешиваются, а выбранные адреса дополнительно проверяются по TCP:443. Для всех поддоменов (динамические CDN вроде `*.cdninstagram.com`, `*.fbcdn.net`, `*.ttwcdn.com`, `*.steamstatic.com`) добавляются правила NRPT. При остановке движка hosts и NRPT откатываются. Это лечит ситуацию «DNS вернул недоступный IP», из-за которой Instagram не открывался даже с обходом DPI.
+- **34 сервиса и 63 цели проверки.** Добавлены Instagram, Threads, X, TikTok, Telegram, Steam, Twitch, Epic Games, Riot Games, League of Legends, Valorant, GOG, Battle.net, EA App, Ubisoft Connect, Rockstar Games, WhatsApp, Signal, Element, Matrix, Reddit, Bluesky, Pinterest, Tumblr, SoundCloud, GitHub, Notion, Figma, Canva и др. В блоке «Сервисы» на главной появилась кнопка **«Настроить»**: каждый сервис включается и выключается отдельно. Выключенные сервисы скрыты из проверок, истории, авто-реакции и автоподбора, а их домены исключаются из активных списков движка и DNS-обхода — трафик идёт напрямую.
+- **TikTok в один клик (Xray).** Карточка **TikTok** на главной: приложение само подбирает рабочий зарубежный сервер из публичных списков, поднимает локальный Xray, проверяет доступность TikTok и прописывает системный PAC — через прокси идёт только трафик TikTok, остальные сайты открываются напрямую. При потере соединения сервер подбирается заново, при выключении настройки прокси восстанавливаются.
+- **Профиль Telegram по IP-подсетям** добавлен во все 25 пресетов (`ipset-telegram.txt`), список «Telegram (IP-подсети)» виден в «Списках».
+- **Обновлённые списки и цели:** `list-main.txt` расширен с 60 до 220 доменов, из `list-exclude.txt` убраны Steam/Twitch/Epic/Riot и другие сервисы, чтобы они обрабатывались, обновлены цели проверки.
+- **Быстрый автоподбор** (двухэтапный отбор с ранним отсечением слабых профилей) и сохранение последнего отчёта в `core/strategy-tests.json` — результаты теста профилей видны после перезапуска.
+- **Мгновенный авто-обход без серии переключений:** при блокировке нового домена из `list-auto.txt` сначала ищется рабочий IP через DoH (AdGuard в приоритете, Cloudflare/Google — резерв) и применяется динамический DNS-обход (`core/dns-bypass-dynamic.json`) без перезапуска движка; если нужен другой профиль — перебираются максимум 3 кандидата (сначала уже сработавший для сервиса профиль, затем лучшие по последнему тесту), DNS-обход удерживается, а промежуточные «Защита выключена/включена» не попадают в уведомления.
+- **Улучшенная проверка доступности:** HealthCheck использует DoH при DNS-подмене (loopback-ответы) и статические IP для Telegram, поддерживает `failFast` для быстрого автоподбора.
+- **Исправлено в 3.1.0:** DoH-резолвер больше не смешивает ответы Cloudflare/Google (с блокируемыми IP `157.240.205.x`) с рабочими IP AdGuard — из-за этого в первом тесте Threads/Instagram/WhatsApp не открывались без VPN; запись `hosts` повторяется при занятости файла (EBUSY), чтобы временный блок гарантированно удалялся после остановки движка; пересобран модуль `healthCheck.js` без дублирования кода.
+
+<details>
+<summary>Что было в 3.0.0</summary>
 
 - **Автоподбор перепроверяет выученные домены.** При каждом запуске движка `AutoBypass` проверяет домены из `list-auto.txt`, для которых нет записи в `auto-bypass.json` (например, `www.instagram.com`), и домены с давней ошибкой. Успешные домены зря не дёргаются, а очередь ждёт запуска движка, если он ещё выключен.
 - **Проверка TCP-доступности IP перед перебором стратегий.** Если ни один IP домена не принимает TCP-соединение на порту 443, движок не перезапускается: в журнал пишется понятная причина (блокировка по IP или проблема DNS), а в `auto-bypass.json` сохраняется признак `unreachable`. В списке кандидатов `Stealth II` и `Stealth III` подняты выше.
-- **Диагностика Instagram различает «IP недоступен».** В `Сеть → Обрывы связи и Instagram` при недоступном IP показывается адрес из DNS и пояснение, что обход DPI не поможет и нужен VPN или другой DNS. Если TCP соединяется, а TLS/HTTPS нет — это по-прежнему зона ответственности обхода.
+- **Диагностика Instagram различает «IP недоступен».** В `Сеть → Обрывы связи и Instagram` при недоступном IP показывается адрес из DNS и пояснение, что обход DPI не поможет и нужен VPN или другой DNS.
 - **Домены Instagram / Facebook (Meta)** (`instagram.com`, `cdninstagram.com`, `facebook.com`, `fbcdn.net`) добавлены в `list-popular.txt` и обходятся сразу, не дожидаясь автодетектора.
 
-Подробности — в [RELEASE_NOTES_v3.0.0.md](docs/RELEASE_NOTES_v3.0.0.md) и [CHANGELOG.md](docs/CHANGELOG.md).
+</details>
+
+Подробности — в [RELEASE_NOTES_v3.1.0.md](docs/RELEASE_NOTES_v3.1.0.md) и [CHANGELOG.md](docs/CHANGELOG.md).
 
 ---
 
@@ -44,6 +61,9 @@
 - **Защита от ложного перебора**: проверка TCP:443 по всем IP домена (2,5 с) — при недоступном IP перебор стратегий не запускается, а в журнал пишется причина.
 - **Игровые профили**: `GameFilter TCP` / `GameFilter UDP` (известные процессы, `badsum` для UDP и `tcp_ts` для TCP) и пустой профиль `Anti-Cheat (без вмешательства)` для процессов популярных анти-читов (EAC, BattlEye, Vanguard, FACEIT, ESEA, PunkBuster, GameGuard, XignCode3, EA AntiCheat, Denuvo, Ricochet и др.).
 - **Пауза при AmneziaVPN и обрывах**: фоновые переключения профиля и авто-реакция приостанавливаются, пока активен адаптер AmneziaVPN (и минуту после отключения) или пока не отвечают оба контрольных сайта.
+- **DNS-обход (DoH + NRPT + hosts)**: при запущенном движке для доменов из `config/dns-bypass.json` временно подставляются рабочие IP (Cloudflare DoH, AdGuard DoH, Google DoH с проверкой TCP-доступности) и правила NRPT для всех поддоменов, включая динамические CDN Instagram, Facebook, TikTok, Steam и др. Откат автоматический при остановке движка; переключатель — в **Система → Настройки**.
+- **TikTok в один клик**: карточка TikTok на главной подбирает зарубежный сервер через локальный Xray, проверяет доступность TikTok и включает системный PAC только для TikTok; при обрыве сервер подбирается заново.
+- **34 сервиса и 63 цели проверки**: Instagram, Threads, X, TikTok, Telegram, Steam, Twitch, Epic Games, Riot Games, League of Legends, Valorant, GOG, Battle.net, EA App, Ubisoft Connect, Rockstar, WhatsApp, Signal, Element, Matrix, Reddit, Bluesky, Pinterest, Tumblr, SoundCloud, GitHub, Notion, Figma, Canva и публичные DNS. Кнопка **«Настроить»** в блоке «Сервисы» позволяет выключить любой сервис — его трафик пойдёт напрямую, мимо движка и DNS-обхода.
 
 ### 🛡 Скрытый драйвер
 
@@ -53,7 +73,7 @@
 ### 🌐 Списки доменов
 
 - `list-popular.txt` — готовый встроенный список **Telegram / X (Twitter) / Instagram / Facebook (Meta)**: домены и поддомены обходятся сразу, не дожидаясь автодетектора.
-- `list-main.txt`, `list-google.txt`, `list-exclude.txt` и пользовательские списки `*-user.txt`, редактируемые прямо в приложении (`Списки`).
+- `list-main.txt` (220 доменов), `list-google.txt`, `list-exclude.txt`, `ipset-telegram.txt` и пользовательские списки `*-user.txt`, редактируемые прямо в приложении (`Списки`). В базовые пресеты добавлен профиль **Telegram** по IP-подсетям дата-центров Telegram.
 - Авто-список `list-auto.txt` — read-only, ведётся движком; приложение гарантирует его существование и не затирает выученные домены.
 
 ### 📡 Сеть и диагностика
@@ -62,7 +82,7 @@
 - **Контроль соединения** (по желанию): наблюдение за `example.com` и `www.microsoft.com` с интервалом 30/60/300 с, журнал до 100 событий обрывов, экспорт JSON.
 - **IPv4 / IPv6**: раздельные HTTPS-проверки по каждому протоколу, показ MTU активных адаптеров.
 - **Трафик и качество связи**: счётчики Windows по адаптерам (Ethernet, Wi-Fi, VPN), график скорости, пинг до `1.1.1.1` (5 или 20 запросов), джиттер, процент пропусков, сводка последнего игрового сеанса, память по процессам Electron.
-- **Проверка доступности сервисов**: Discord, YouTube, Google, Cloudflare и публичные DNS (16 целей) с историей, категориями и рейтингом профилей за 1/7/30 дней.
+- **Проверка доступности сервисов**: 63 цели по 34 категориям (Discord, YouTube, Google, Cloudflare, Instagram, Telegram, Threads, X, TikTok, Steam, Twitch, Epic Games, Riot Games, League of Legends, Valorant, GOG, Battle.net, EA App, Ubisoft Connect, Rockstar, WhatsApp, Signal, Element, Matrix, Reddit, Bluesky, Pinterest, Tumblr, SoundCloud, GitHub, Notion, Figma, Canva, публичные DNS) с историей, категориями и рейтингом профилей за 1/7/30 дней. Выключенные сервисы не участвуют в проверках, истории, авто-реакции и автоподборе.
 - **Диагностика**: журнал движка (до 2000 записей), сведения о драйвере и правах, аварийная остановка движка (`Ctrl+Alt+Z`), экспорт отчёта без секретов.
 
 ### 🎨 Интерфейс
@@ -96,19 +116,19 @@
 
 | Главная | Сеть и диагностика |
 | --- | --- |
-| ![Главная](docs/screenshots/dashboard-3.0.0.png) | ![Сеть](docs/screenshots/network-3.0.0.png) |
+| ![Главная](docs/screenshots/dashboard-3.1.0.png) | ![Сеть](docs/screenshots/network-3.1.0.png) |
 
 | Обрывы связи и Instagram | Журнал обрывов и IPv4/IPv6 |
 | --- | --- |
-| ![Проверка Instagram](docs/screenshots/connection-3.0.0.png) | ![Журнал обрывов](docs/screenshots/outages-3.0.0.png) |
+| ![Проверка Instagram](docs/screenshots/connection-3.1.0.png) | ![Журнал обрывов](docs/screenshots/outages-3.1.0.png) |
 
 | Система и настройки | Настройка главной страницы |
 | --- | --- |
-| ![Система](docs/screenshots/system-3.0.0.png) | ![Редактор главной](docs/screenshots/editor-3.0.0.png) |
+| ![Система](docs/screenshots/system-3.1.0.png) | ![Редактор главной](docs/screenshots/editor-3.1.0.png) |
 
 | Своя обложка на главной | Светлая палитра Arctic |
 | --- | --- |
-| ![Обложка](docs/screenshots/custom-3.0.0.png) | ![Arctic](docs/screenshots/arctic-3.0.0.png) |
+| ![Обложка](docs/screenshots/custom-3.1.0.png) | ![Arctic](docs/screenshots/arctic-3.1.0.png) |
 
 > Скриншоты сделаны автоматическими тестами интерфейса с тестовыми данными (без запуска сетевого движка).
 
@@ -117,8 +137,8 @@
 ## 📥 Установка
 
 1. Скачайте последние файлы из [Releases](https://github.com/JarzyUndead/PhantomZaiq/releases/latest):
-   - **`PhantomZaiq-Setup-3.0.0.exe`** — установщик (NSIS, ~103 МБ);
-   - **`PhantomZaiq-Portable-3.0.0.zip`** — Portable-версия (~134 МБ);
+   - **`PhantomZaiq-Setup-3.1.0.exe`** — установщик (NSIS, ~103 МБ);
+   - **`PhantomZaiq-Portable-3.1.0.zip`** — Portable-версия (~134 МБ);
    - файлы **`.sha256`** — контрольные суммы для проверки.
 2. Запустите установщик, подтвердите UAC, примите лицензию и выберите папку (по умолчанию `C:\Program Files\PhantomZaiq`). Portable распакуйте в отдельную папку с правами записи.
 3. Запустите **PhantomZaiq** (приложение само запросит права администратора — они нужны сетевому движку и драйверу).
@@ -136,9 +156,10 @@
 1. Запустите **PhantomZaiq** от имени администратора. На главной выберите профиль **«Авто-обход (сайты и игры)»** и нажмите кнопку питания.
 2. Откройте нужный сайт. Первое обращение к неизвестному заблокированному домену может завершиться ошибкой — движок добавит домен в `Списки → Авто-список`, после чего обход применится. Обновите страницу.
 3. Если сайт не открывается через «Авто-обход», автоподбор сам переберёт профили при запуске движка. Найденный рабочий профиль сохраняется как активный. Ход виден в **Система → Диагностика → Журнал движка**.
-4. Если в `Сеть → Обрывы связи и Instagram` проверка показывает **«IP недоступен»**, значит DNS вернул недоступный IP: обход DPI не поможет — включите AmneziaVPN или смените DNS.
-5. **Telegram**: в панели быстрых действий (кнопка внизу справа, левее уведомлений) убедитесь, что прокси включён, и нажмите кнопку подключения — Telegram откроет ссылку `tg://proxy`. Порт и автозапуск настраиваются в **Параметры → Telegram-прокси**.
-6. **Роутер**: нажмите шестерёнку в панели быстрых действий — приложение определит роутер и проверит SSH. Инструкция — в [`router/README.md`](router/README.md).
+4. Если в `Сеть → Обрывы связи и Instagram` проверка показывает **«IP недоступен»** при выключенном движке, значит DNS вернул недоступный IP. При запущенном движке **DNS-обход** (по умолчанию включён) сам подставляет рабочие IP из DoH и правила NRPT; если он отключён в **Система → Настройки** — включите его, используйте AmneziaVPN или смените DNS.
+5. **TikTok**: на главной нажмите **«Включить TikTok»** в карточке TikTok — приложение подберёт зарубежный сервер, поднимет локальный Xray и откроет TikTok в браузере; через прокси идёт только трафик TikTok. Кнопка «Выключить» вернёт системные настройки прокси.
+6. **Telegram**: в панели быстрых действий (кнопка внизу справа, левее уведомлений) убедитесь, что прокси включён, и нажмите кнопку подключения — Telegram откроет ссылку `tg://proxy`. Порт и автозапуск настраиваются в **Параметры → Telegram-прокси**.
+7. **Роутер**: нажмите шестерёнку в панели быстрых действий — приложение определит роутер и проверит SSH. Инструкция — в [`router/README.md`](router/README.md).
 
 ---
 
@@ -190,7 +211,7 @@ cd ..
 # 2. Сборка интерфейса, PzMonitor.exe, манифеста целостности, selftest и app.asar
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -NoDeploy
 
-# 3. Тесты интерфейса (13 сценариев Playwright)
+# 3. Тесты интерфейса (14 сценариев Playwright)
 npm --prefix ui test
 
 # 4. Установщик и Portable (режим -Release дополнительно запускает Playwright)
@@ -213,11 +234,11 @@ powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1 -SourceInst
 
 | Команда | Что проверяет |
 | --- | --- |
-| `node scripts/selftest.js` | Пресеты и списки, скрытый драйвер, `AutoBypass` (включая новые сценарии 3.0.0), роутер, TgWsProxy, preload/main, ребрендинг, версии |
+| `node scripts/selftest.js` | Пресеты и списки, скрытый драйвер, `AutoBypass` (3.0.0), DNS-обход (включая динамические домены), маршрутизация сервисов, быстрый `AutoBypass` (DNS-first, тихий перебор, память сервисов), TikTok, `StrategyTestStore`, роутер, TgWsProxy, preload/main, ребрендинг, версии |
 | `node scripts/workspace-test.js` | Сервисы рабочего стола, настройки, история, обрывы, `connectivity` (стадия `tcp`), профили, снимки, DPAPI |
-| `npm --prefix ui test` | 13 сценариев Playwright с моделью IPC (включая пояснение «IP недоступен») |
+| `npm --prefix ui test` | 14 сценариев Playwright с моделью IPC (включая пояснение «IP недоступен», сервисы, DNS-обход и TikTok) |
 | `python scripts\check-release.py` | SHA-256 установщика и Portable, CRC ZIP, совпадение `app.asar`, `integrity.json` |
-| `python -B scripts\test_portable_update.py` | 6 тестов обновления/отката Portable (2.9.0 → 3.0.0 → 2.9.0) |
+| `python -B scripts\test_portable_update.py` | 6 тестов обновления/отката Portable (3.0.0 → 3.1.0 → 3.0.0) |
 
 ---
 
@@ -226,7 +247,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1 -SourceInst
 ```
 app-extracted/        Electron-часть: main.js, preload.js, services/*, собранный рендерер (classic + v2)
 ui/                   Исходники нового интерфейса (React + TypeScript + Vite) и Playwright-тесты
-resources/            Конфигурация (presets.json, targets.json), списки, Lua-скрипты, движок, драйверы, TgWsProxy, иконки
+resources/            Конфигурация (presets.json, targets.json, service-domains.json, dns-bypass.json), списки, Lua-скрипты, движок, драйверы, Xray (TikTok), TgWsProxy, иконки
 router/               zaiq-router (OpenWrt/Entware) и инструкция для кнопки «Роутер»
 installer/            installer.nsi и графика установщика
 scripts/              Сборка, тесты, Portable-обновление, генерация ассетов, скрытый драйвер
@@ -241,7 +262,9 @@ SECURITY.md           Политика безопасности
 
 ## ⚠️ Ограничения
 
-- PhantomZaiq обходит **DPI/SNI-блокировки** (TLS/QUIC/HTTP). Блокировки по IP-адресу или на стороне сервера DPI-обходом не решаются — нужен прокси/VPN/шлюз. Если проверка Instagram показывает «IP недоступен», включите AmneziaVPN или смените DNS.
+- PhantomZaiq обходит **DPI/SNI-блокировки** (TLS/QUIC/HTTP). Блокировки по IP-адресу решаются DNS-обходом (DoH/NRPT), если провайдер не режет сам IP; при полной недоступности адреса нужен прокси/VPN/шлюз. Если проверка Instagram показывает «IP недоступен» даже с включённым DNS-обходом — включите AmneziaVPN.
+- **DNS-обход** изменяет системный `hosts` и добавляет правила NRPT только на время работы движка (нужны права администратора) и откатывает их при остановке; при аварийном завершении временный блок удаляется при следующем запуске.
+- **TikTok-обход** использует локальный Xray и публичные бесплатные серверы из сторонних списков: соединение с TikTok идёт через сторонний выходной сервер, скорость и доступность зависят от него. При выключении системные настройки прокси восстанавливаются.
 - Первое обращение к неизвестному заблокированному домену может завершиться ошибкой: движку нужно увидеть неудачную попытку, чтобы выучить домен (или домен должен быть в `list-main` / `list-popular`).
 - Режим «Авто-обход» перехватывает весь TCP/UDP в обе стороны — нагрузка на CPU выше, чем у обычных пресетов.
 - Ядровые анти-читы (Vanguard, EAC, BattlEye и др.) могут реагировать на драйвер WinDivert; скрытый драйвер меняет только имена службы/файла/DLL и не является обходом ядровых проверок. Для игр с такими анти-читами используйте отдельный шлюз/роутер.
@@ -256,13 +279,15 @@ SECURITY.md           Политика безопасности
 - **Andrey Morozov (andmz)** — автор оригинального Zaiq — [GitHub](https://github.com/zaibat228) · [Telegram-канал Zaiq](https://t.me/+Jg22yTt0EhwyMjli)
 - **Flowseal** — автор [TgWsProxy](https://github.com/Flowseal/tg-ws-proxy) (MIT)
 - **bol-van** — автор [zapret2](https://github.com/bol-van/zapret2)
+- **XTLS / Xray-core** — авторы [Xray-core](https://github.com/XTLS/Xray-core) (MPL-2.0), используется для TikTok-обхода
+- **Andrey Morozov (andmz)** — автор оригинального Zaiq 0.7.1: DNS-обход DoH/NRPT, сервисы и переключатели, TikTok-обход, TGzaiqfix, быстрый автоподбор — возможности перенесены и доработаны в PhantomZaiq 3.1.0
 - Сообществу zapret и разработчикам WinDivert, Electron, React, ssh2
 
 Полный список — в [`NOTICE.md`](NOTICE.md).
 
 ## 📄 Лицензия
 
-Проект является форком Zaiq и распространяется на условиях оригинальной лицензии Zaiq, сохранённой в [`LICENSE`](LICENSE) и [`resources/assets/license.txt`](resources/assets/license.txt), а также на странице «О приложении». Оригинальный автор — **Andrey Morozov (andmz)**; форк **PhantomZaiq** разработан **JarzyUndead** и использует собственное имя, логотип и оформление. Условия лицензий сторонних компонентов (TgWsProxy — MIT, zapret2, WinDivert, Electron, React, ssh2 и др.) сохраняются в силе.
+Проект является форком Zaiq и распространяется на условиях оригинальной лицензии Zaiq, сохранённой в [`LICENSE`](LICENSE) и [`resources/assets/license.txt`](resources/assets/license.txt), а также на странице «О приложении». Оригинальный автор — **Andrey Morozov (andmz)**; форк **PhantomZaiq** разработан **JarzyUndead** и использует собственное имя, логотип и оформление. Условия лицензий сторонних компонентов (TgWsProxy — MIT, Xray-core — MPL-2.0, zapret2, WinDivert, Electron, React, ssh2 и др.) сохраняются в силе.
 
 ---
 
@@ -271,7 +296,9 @@ SECURITY.md           Политика безопасности
 
 **PhantomZaiq** is a fork of **Zaiq** by [JarzyUndead](https://github.com/JarzyUndead), based on the original Zaiq by Andrey Morozov (andmz). It provides automatic DPI bypass for websites and games (zapret2 v1.0.9, 25 presets, 17 profiles in the auto-tune candidate order, per-domain auto-hostlist), a hidden WinDivert driver build (`NetFltr01`), a built-in Telegram MTProto-over-WebSocket proxy ([TgWsProxy](https://github.com/Flowseal/tg-ws-proxy) v1.12.0, MIT), a Telegram / X / Instagram domain preset, SSH-based router toggle with router auto-detection, a React + TypeScript UI with seven palettes, and detailed network diagnostics.
 
-**3.0.0 highlights:** auto-tune rechecks previously learned domains on every engine start and skips strategy search when no resolved IP accepts TCP:443 (logging an unreachable-IP cause); the Instagram comparison check reports an "IP unreachable" stage with the DNS address and explains that DPI bypass cannot help (VPN or another DNS is needed); Instagram/Facebook (Meta) domains were added to `list-popular.txt`.
+**3.1.0 highlights:** ported from the original Zaiq 0.7.1 and improved: DoH/NRPT/hosts DNS bypass (multi-provider Cloudflare/AdGuard/Google DoH with TCP reachability check, automatic rollback, toggle in Settings); 34 service categories and 63 health targets with per-service visibility toggles (disabled services bypass the engine and DNS bypass); one-click TikTok bypass via local Xray with a system PAC for TikTok only; Telegram IP-subnet profile in all presets; 220-domain `list-main.txt`; two-stage fast autopick with saved reports; HealthCheck DoH fallback; DNS-first `AutoBypass` (DoH-resolved reachable IPs added to a dynamic DNS bypass without engine restarts) with quiet candidate cycling (at most 3 candidates, ranked by the last test, per-service profile memory, no protection-off/on notification spam).
+
+**3.0.0 highlights:** auto-tune rechecks previously learned domains on every engine start and skips strategy search when no resolved IP accepts TCP:443; the Instagram comparison check reports an "IP unreachable" stage; Instagram/Facebook (Meta) domains were added to `list-popular.txt`.
 
 Download the installer or Portable archive from [Releases](https://github.com/JarzyUndead/PhantomZaiq/releases/latest). Build instructions and tests are in the Russian section above and in [`docs/TECHNICAL.md`](docs/TECHNICAL.md).
 

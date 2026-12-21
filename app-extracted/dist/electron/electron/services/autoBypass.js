@@ -8,21 +8,23 @@ const promises_1 = require("node:fs/promises");
 const node_path_1 = __importDefault(require("node:path"));
 const node_child_process_1 = require("node:child_process");
 const node_util_1 = require("node:util");
+const dohResolver = require("./dohResolver");
 const dns = require("node:dns/promises");
 const net = require("node:net");
 const execFileAsync = (0, node_util_1.promisify)(node_child_process_1.execFile);
 const AUTO_LIST_RELATIVE = ["runtime", "lists", "list-auto.txt"];
 const DEFAULT_OPTIONS = {
-    pollIntervalMs: 2000,
-    startDelayMs: 1500,
-    settleMs: 1800,
+    pollIntervalMs: 1000,
+    startDelayMs: 250,
+    settleMs: 700,
     probeTimeoutMs: 4500,
     tcpProbeTimeoutMs: 2500,
     cooldownMs: 10 * 60 * 1000,
     unreachableRetryMs: 30 * 60 * 1000,
     failedRetryMs: 6 * 60 * 60 * 1000,
-    maxCandidates: 8,
-    maxAutoTunePerSession: 12,
+    dnsFixWaitMs: 400,
+    maxCandidates: 3,
+    maxAutoTunePerSession: 6,
     deferWhileGaming: true,
     deferRetryMs: 5 * 60 * 1000,
 };
@@ -92,6 +94,9 @@ function isDnsFailure(error) {
         return false;
     return /ENOTFOUND|EAI_AGAIN|ENODATA|ERR_NAME_NOT_RESOLVED|getaddrinfo/i.test(error);
 }
+function isIpv4(value) {
+    return typeof value === "string" && /^\d{1,3}(?:\.\d{1,3}){3}$/.test(value);
+}
 function connectTcp(host, port, timeoutMs) {
     return new Promise((resolve) => {
         const socket = net.connect({ host, port });
@@ -107,6 +112,10 @@ function connectTcp(host, port, timeoutMs) {
         socket.once("connect", () => finish(true));
         socket.once("error", () => finish(false));
     });
+}
+async function reachableFromIps(ips, timeoutMs) {
+    const checks = await Promise.all(ips.map(async (ip) => ({ ip, ok: await connectTcp(ip, 443, timeoutMs) })));
+    return checks.filter((row) => row.ok).map((row) => row.ip);
 }
 /**
  * Проверяет, принимает ли хотя бы один IP домена TCP-соединение на порту 443.
@@ -140,10 +149,15 @@ class AutoBypass {
     cooldowns = new Map();
     autoTuneCount = 0;
     outcomes = new Map();
+    services = new Map();
+    lastSolvedProfileId = null;
     stateFilePath;
     stateLoaded = false;
     retryTimers = new Set();
     tcpReachable;
+    checkIps;
+    resolveDoh;
+    tuning = false;
     engineWasRunning = false;
     constructor(deps) {
         this.deps = deps;
@@ -151,6 +165,8 @@ class AutoBypass {
         this.filePath = node_path_1.default.join(deps.projectRoot, ...AUTO_LIST_RELATIVE);
         this.stateFilePath = node_path_1.default.join(deps.projectRoot, "core", "auto-bypass.json");
         this.tcpReachable = deps.tcpReachable ?? tcpReachable;
+        this.checkIps = deps.checkIps ?? reachableFromIps;
+        this.resolveDoh = deps.resolveDoh ?? ((host, timeoutMs) => dohResolver.resolveViaDoh(host, timeoutMs));
     }
     async loadState() {
         if (this.stateLoaded)
@@ -164,6 +180,14 @@ class AutoBypass {
                         this.outcomes.set(host, outcome);
                 }
             }
+            if (raw && typeof raw === "object" && raw.services && typeof raw.services === "object") {
+                for (const [category, solved] of Object.entries(raw.services)) {
+                    if (typeof category === "string" && solved && typeof solved === "object" && typeof solved.profileId === "string")
+                        this.services.set(category, solved);
+                }
+            }
+            if (raw && typeof raw === "object" && typeof raw.lastSolvedProfileId === "string")
+                this.lastSolvedProfileId = raw.lastSolvedProfileId;
         }
         catch {
             // файла ещё нет — это нормально
@@ -172,7 +196,13 @@ class AutoBypass {
     async saveState() {
         try {
             await (0, promises_1.mkdir)(node_path_1.default.dirname(this.stateFilePath), { recursive: true });
-            const payload = { version: 1, updatedAt: new Date().toISOString(), outcomes: Object.fromEntries(this.outcomes) };
+            const payload = {
+                version: 1,
+                updatedAt: new Date().toISOString(),
+                outcomes: Object.fromEntries(this.outcomes),
+                services: Object.fromEntries(this.services),
+                lastSolvedProfileId: this.lastSolvedProfileId,
+            };
             const temp = `${this.stateFilePath}.tmp`;
             await (0, promises_1.writeFile)(temp, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
             await (0, promises_1.rename)(temp, this.stateFilePath);
@@ -184,6 +214,12 @@ class AutoBypass {
     recordOutcome(host, outcome) {
         this.outcomes.set(host, outcome);
         void this.saveState();
+    }
+    isTuning() {
+        return this.tuning;
+    }
+    isProcessing() {
+        return this.processing;
     }
     async detectGamingOrStreaming() {
         if (process.platform !== "win32")
@@ -237,6 +273,7 @@ class AutoBypass {
             known: [...this.known],
             queued: [...this.queue],
             processing: this.processing,
+            tuning: this.tuning,
             autoTuneCount: this.autoTuneCount,
             outcomes: Object.fromEntries(this.outcomes),
         };
@@ -306,7 +343,7 @@ class AutoBypass {
                 this.deps.onLog("info", `Авто-обход: при запуске движка перепроверю выученные домены (${queued})`);
         }
         // Пока движок выключен, очередь ждёт его запуска.
-        if (running && this.queue.length > 0)
+        if (running && this.queue.length > 0 && !this.processing)
             void this.processQueue();
     }
     async processQueue() {
@@ -340,6 +377,59 @@ class AutoBypass {
             return { status: "fail", error: error instanceof Error ? error.message : String(error), latencyMs: null, httpStatus: null };
         }
     }
+    /**
+     * Быстрый DNS-обход: если системный DNS вернул недоступный адрес, а DoH нашёл
+     * TCP-доступный IP, домен добавляется в динамический hosts-обход без переключения профилей.
+     */
+    async tryDnsFix(host, status) {
+        const dnsBypass = this.deps.dnsBypass;
+        if (!dnsBypass || !this.resolveDoh)
+            return null;
+        if (this.deps.dnsBypassEnabled && this.deps.dnsBypassEnabled() === false)
+            return null;
+        try {
+            if (dnsBypass.getHostAddress?.(host))
+                return null;
+            const dohIps = (await this.resolveDoh(host, 2500)).filter(isIpv4);
+            if (dohIps.length === 0)
+                return null;
+            const reachable = await this.checkIps(dohIps, this.options.tcpProbeTimeoutMs);
+            if (!reachable || reachable.length === 0)
+                return null;
+            const sys = await this.tcpReachable(host, 443, this.options.tcpProbeTimeoutMs).catch(() => null);
+            const sysOpen = new Set(sys?.open ?? []);
+            const fresh = reachable.filter((ip) => !sysOpen.has(ip));
+            if (fresh.length === 0)
+                return null;
+            this.deps.onLog("info", `Авто-обход: ${host} — системный DNS вернул недоступный адрес, DoH нашёл рабочий ${fresh[0]}. Применяю DNS-обход без переключения профилей…`);
+            const added = await dnsBypass.addDynamicDomains([host]);
+            if (Array.isArray(added) && added.length === 0)
+                return null;
+            if (typeof dnsBypass.isApplied === "function" && dnsBypass.isApplied())
+                await dnsBypass.refresh();
+            else
+                await dnsBypass.apply();
+            await sleep(this.options.dnsFixWaitMs);
+            const second = await this.probe(host);
+            if (second.status === "ok") {
+                this.recordOutcome(host, {
+                    profileId: status.profileId,
+                    profileName: status.profileName,
+                    at: new Date().toISOString(),
+                    tuned: false,
+                    dnsFix: true,
+                    ip: fresh[0],
+                });
+                this.deps.onLog("info", `Авто-обход: ${host} открывается через DNS-обход (DoH → ${fresh[0]}), профиль не менялся`);
+                return "fixed";
+            }
+            return "failed";
+        }
+        catch (error) {
+            this.deps.onLog("warn", `Авто-обход: DNS-проверка ${host} не удалась — ${error instanceof Error ? error.message : String(error)}`);
+            return null;
+        }
+    }
     async handleHost(host) {
         this.deps.onLog("info", `Авто-обход: проверяю ${host} через текущую стратегию…`);
         await sleep(this.options.startDelayMs);
@@ -357,10 +447,20 @@ class AutoBypass {
             return;
         }
         if (isDnsFailure(first.error)) {
+            const dnsResult = await this.tryDnsFix(host, status);
+            if (dnsResult === "fixed")
+                return;
             this.deps.onLog("info", `Авто-обход: ${host} не резолвится в DNS — пропускаю`);
             return;
         }
+        const dnsResult = await this.tryDnsFix(host, status);
+        if (dnsResult === "fixed")
+            return;
         const reach = await this.tcpReachable(host, 443, this.options.tcpProbeTimeoutMs).catch(() => null);
+        if (reach && reach.dnsError) {
+            this.deps.onLog("info", `Авто-обход: ${host} не резолвится в DNS — пропускаю`);
+            return;
+        }
         if (reach && !reach.dnsError && reach.ips?.length && !reach.reachable) {
             this.cooldowns.set(host, Date.now());
             this.recordOutcome(host, { profileId: status.profileId, profileName: status.profileName, at: new Date().toISOString(), tuned: false, unreachable: true });
@@ -387,19 +487,29 @@ class AutoBypass {
         }
         if(!this.deps.paused?.())await this.findStrategy(host, status);
     }
-    async pickCandidates(initialProfileId) {
+    async pickCandidates(initialProfileId, category = null) {
         const profiles = await this.deps.profiles.list();
         const builtin = profiles.filter((profile) => profile.builtin);
         const byId = new Map(builtin.map((profile) => [profile.id, profile]));
-        const candidates = [];
-        for (const id of CANDIDATE_ORDER) {
-            const profile = byId.get(id);
-            if (profile && profile.id !== initialProfileId)
-                candidates.push(profile);
-            if (candidates.length >= this.options.maxCandidates)
-                break;
+        const ordered = [];
+        const push = (id) => {
+            if (typeof id === "string" && id !== initialProfileId && byId.has(id) && !ordered.includes(id))
+                ordered.push(id);
+        };
+        const solvedService = category ? this.services.get(category) : null;
+        if (solvedService && typeof solvedService.profileId === "string")
+            push(solvedService.profileId);
+        try {
+            for (const id of this.deps.getRankedProfileIds?.() ?? [])
+                push(id);
         }
-        return candidates;
+        catch {
+            // ранжирование не критично
+        }
+        push(this.lastSolvedProfileId);
+        for (const id of CANDIDATE_ORDER)
+            push(id);
+        return ordered.slice(0, this.options.maxCandidates).map((id) => byId.get(id)).filter(Boolean);
     }
     async findStrategy(host, initial) {
         const originalId = initial.profileId;
@@ -407,67 +517,101 @@ class AutoBypass {
             this.deps.onLog("warn", `Авто-обход: неизвестен активный профиль, не могу подобрать стратегию для ${host}`);
             return;
         }
-        const candidates = await this.pickCandidates(originalId);
+        const category = this.deps.categoryForHost?.(host) ?? null;
+        const candidates = await this.pickCandidates(originalId, category);
         if (candidates.length === 0)
             return;
         this.autoTuneCount += 1;
         this.cooldowns.set(host, Date.now());
-        this.deps.onLog("warn", `Авто-обход: ${host} недоступен через «${initial.profileName ?? originalId}». Автоподбор стратегии (${candidates.length} вариантов)…`);
+        const pm = this.deps.processManager;
+        // На время перебора не показываем промежуточные «выключено/включено» в уведомлениях
+        // и не откатываем DNS-обход на каждом перезапуске движка.
+        this.tuning = true;
+        pm.setHoldCleanup?.(true);
         let currentId = originalId;
         let solved = null;
-        for (const candidate of candidates) {
-            const check = await this.deps.processManager.getStatus();
-            if(this.deps.paused?.())break;
-            if (check.state !== "running" || check.profileId !== currentId) {
-                this.deps.onLog("info", "Авто-обход: автоподбор прерван — профиль или состояние движка изменились");
+        try {
+            this.deps.onLog("warn", `Авто-обход: ${host} недоступен через «${initial.profileName ?? originalId}». Быстрый автоподбор стратегии (${candidates.length} вариантов)…`);
+            for (const candidate of candidates) {
+                const check = await pm.getStatus();
+                if (this.deps.paused?.())
+                    return;
+                if (check.state !== "running" || check.profileId !== currentId) {
+                    this.deps.onLog("info", "Авто-обход: автоподбор прерван — профиль или состояние движка изменились");
+                    return;
+                }
+                try {
+                    await pm.start(candidate.id);
+                }
+                catch (error) {
+                    this.deps.onLog("warn", `Авто-обход: не удалось запустить «${candidate.name}» — ${error instanceof Error ? error.message : String(error)}`);
+                    continue;
+                }
+                currentId = candidate.id;
+                this.deps.onLog("info", `Авто-обход: пробую «${candidate.name}» для ${host}…`);
+                await sleep(this.options.settleMs);
+                const checkAfterStart = await pm.getStatus();
+                if (checkAfterStart.state !== "running" || checkAfterStart.profileId !== candidate.id) {
+                    this.deps.onLog("info", "Авто-обход: автоподбор прерван во время проверки стратегии");
+                    return;
+                }
+                const result = await this.probe(host);
+                if (this.deps.paused?.())
+                    return;
+                if (result.status === "ok") {
+                    solved = candidate;
+                    break;
+                }
+                if (isDnsFailure(result.error)) {
+                    this.deps.onLog("info", `Авто-обход: ${host} перестал резолвиться — прекращаю перебор`);
+                    break;
+                }
+            }
+            if (solved !== null) {
+                const at = new Date().toISOString();
+                this.lastSolvedProfileId = solved.id;
+                if (category)
+                    this.services.set(category, { profileId: solved.id, profileName: solved.name, at });
+                this.recordOutcome(host, { profileId: solved.id, profileName: solved.name, at, tuned: true });
+                this.deps.onLog("info", `Авто-обход: для ${host} подобрана рабочая стратегия «${solved.name}» (${solved.id})`);
+                try {
+                    await this.deps.onProfileSelected?.(solved.id);
+                }
+                catch (error) {
+                    this.deps.onLog("warn", `Авто-обход: не удалось сохранить выбранный профиль — ${error instanceof Error ? error.message : String(error)}`);
+                }
                 return;
             }
-            try {
-                await this.deps.processManager.start(candidate.id);
-            }
-            catch (error) {
-                this.deps.onLog("warn", `Авто-обход: не удалось запустить «${candidate.name}» — ${error instanceof Error ? error.message : String(error)}`);
-                continue;
-            }
-            currentId = candidate.id;
-            this.deps.onLog("info", `Авто-обход: пробую «${candidate.name}» для ${host}…`);
-            await sleep(this.options.settleMs);
-            const checkAfterStart = await this.deps.processManager.getStatus();
-            if (checkAfterStart.state !== "running" || checkAfterStart.profileId !== candidate.id) {
-                this.deps.onLog("info", "Авто-обход: автоподбор прерван во время проверки стратегии");
-                return;
-            }
-            const result = await this.probe(host);
-            if(this.deps.paused?.())break;
-            if (result.status === "ok") {
-                solved = candidate;
-                break;
-            }
-            if (isDnsFailure(result.error)) {
-                this.deps.onLog("info", `Авто-обход: ${host} перестал резолвиться — прекращаю перебор`);
-                break;
+            this.recordOutcome(host, { profileId: originalId, profileName: initial.profileName, at: new Date().toISOString(), tuned: false, failed: true });
+            const current = await pm.getStatus();
+            if (currentId !== originalId && current.state === "running" && current.profileId === currentId) {
+                try {
+                    await pm.start(originalId);
+                    this.deps.onLog("warn", `Авто-обход: не удалось открыть ${host} ни одной из стратегий, возвращён профиль «${initial.profileName ?? originalId}»`);
+                }
+                catch (error) {
+                    this.deps.onLog("error", `Авто-обход: не удалось вернуть исходный профиль — ${error instanceof Error ? error.message : String(error)}`);
+                }
             }
         }
-        if (solved !== null) {
-            this.recordOutcome(host, { profileId: solved.id, profileName: solved.name, at: new Date().toISOString(), tuned: true });
-            this.deps.onLog("info", `Авто-обход: для ${host} подобрана рабочая стратегия «${solved.name}» (${solved.id})`);
+        finally {
+            let finalState = null;
             try {
-                await this.deps.onProfileSelected?.(solved.id);
+                finalState = await pm.getStatus();
             }
-            catch (error) {
-                this.deps.onLog("warn", `Авто-обход: не удалось сохранить выбранный профиль — ${error instanceof Error ? error.message : String(error)}`);
+            catch {
+                finalState = null;
             }
-            return;
-        }
-        this.recordOutcome(host, { profileId: originalId, profileName: initial.profileName, at: new Date().toISOString(), tuned: false, failed: true });
-        const current = await this.deps.processManager.getStatus();
-        if (currentId!==originalId && current.state === "running" && current.profileId === currentId) {
+            pm.setHoldCleanup?.(false);
+            this.tuning = false;
             try {
-                await this.deps.processManager.start(originalId);
-                this.deps.onLog("warn", `Авто-обход: не удалось открыть ${host} ни одной из стратегий, возвращён профиль «${initial.profileName ?? originalId}»`);
+                if (finalState && finalState.state !== "running")
+                    await pm.stop?.();
+                else
+                    pm.emitStatus?.();
             }
-            catch (error) {
-                this.deps.onLog("error", `Авто-обход: не удалось вернуть исходный профиль — ${error instanceof Error ? error.message : String(error)}`);
+            catch {
+                // состояние обновится при следующем событии движка
             }
         }
     }

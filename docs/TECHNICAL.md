@@ -1,6 +1,16 @@
 # PhantomZaiq — техническая документация
 
-Документ описывает архитектуру PhantomZaiq 3.0.0 (форк Zaiq для Windows 10/11 x64).
+Документ описывает архитектуру PhantomZaiq 3.1.0 (форк Zaiq для Windows 10/11 x64).
+
+## Изменения 3.1.0 (возможности Zaiq 0.7.1)
+
+- **DNS-обход** (`services/dnsBypass.js`, `services/dohResolver.js`, `config/dns-bypass.json`): на время работы движка временно изменяет `%SystemRoot%\System32\drivers\etc\hosts` (блок `# >>> Zaiq DNS bypass (DoH) >>>` … `# <<< ... <<<`) и добавляет правила NRPT (`Add-DnsClientNrptRule`, Comment `Zaiq DNS bypass`, серверы из `nrptServers`), затем сбрасывает DNS-кеш и полностью откатывает изменения при остановке. Домены/overrides/суффиксы фильтруются по выключенным сервисам. `dohResolver.resolveViaDoh` параллельно опрашивает Cloudflare DoH (`cloudflare-dns.com`, 1.1.1.1), AdGuard DoH (`dns.adguard-dns.com`, 94.140.14.14) и Google DoH (`dns.google`, 8.8.8.8), но **не смешивает ответы**: приоритет у AdGuard (`DOH_PROVIDER_PRIORITY = [1, 0, 2]`), потому что Cloudflare и Google в РФ могут возвращать региональные IP `157.240.205.x`, блокируемые провайдером (их TCP:443 может отвечать, поэтому одной TCP-проверки недостаточно). Берётся список первого провайдера в порядке приоритета, у которого есть IPv4-ответы; внутри списка адреса проверяются TCP:443 (если доступных нет — остаются все адреса этого провайдера); если провайдер не ответил, берётся следующий. Результаты кешируются на 5 минут. `DNSBypass.writeHosts` повторяет запись `hosts` до 6 раз с паузой 150–900 мс при `EBUSY`. `resolvePublicAddress` используется `HealthCheck` при DNS-подмене (loopback-ответы). Хуки `ProcessManager.onBeforeStart` / `onAfterStop` применяют и снимают обход; `DnsBypass.restore()` вызывается при старте (очистка «зависшего» блока) и при выходе. `addDynamicDomains()` добавляет домены, найденные `AutoBypass` через DoH (например, из `list-auto.txt`), в `core/dns-bypass-dynamic.json`; они участвуют в `effectiveEntries()`/`applyNow()` наравне со статическими, а `getHostAddress()` возвращает рабочий IP динамического домена для `HealthCheck`.
+- **Маршрутизация сервисов** (`services/serviceRouting.js`, `config/service-domains.json`, `config/targets.json`): 34 категории и 63 цели проверки. `settings.disabledCategories` (нормализуется в `settingsStore.js`) хранит выключенные сервисы. `writeActiveLists` формирует `runtime/lists/list-main-active.txt` и `list-google-active.txt` (базовые списки за вычетом корневых доменов выключенных категорий; общий домен исключается только если выключены все категории-владельцы). `ProcessManager.buildArgs` подменяет `--hostlist=list-main.txt` / `list-google.txt` на активные файлы и удаляет блоки специальных стратегий (`Discord Voice`, `Discord Media`, `Googlevideo`, `Telegram`) выключенных категорий. `filterTargetsByDisabled` / `activeTargets` в `main.js` исключают выключенные категории из HealthCheck, AutoReaction, StrategyTester и HealthHistory. Изменение `disabledCategories` пересоздаёт активные списки и перезапускает движок (если он запущен и не в игре/тесте); `dnsBypass` применяется/снимается на лету.
+- **TikTok-обход** (`services/tiktokBypass.js`, `runtime/bin/xray.exe`, `runtime/bin/XRAY-LICENSE.txt`): self-contained сервис из Zaiq 0.7.1. Загружает публичные списки конфигураций, проверяет кандидатов через локальный Xray (`core/tiktok/batch-*.json`), запускает балансировщик (`core/tiktok/xray.json`), поднимает локальный PAC-сервер и прописывает `AutoConfigURL` в `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings` только для доменов TikTok; следит за доступностью (5 с, 2 сбоя → переподбор), кэширует серверы в `core/tiktok.json` (12 ч), при выключении/выходе восстанавливает системный прокси. IPC: `tiktok:state/enable/disable/open`, событие `tiktok:state-event`, API `window.zaiqAPI.tiktok`.
+- **Быстрый автоподбор**: `services/strategyTester.js` заменён на двухэтапный алгоритм из Zaiq 0.7.1 (этап 1 — 5 ключевых целей с тайм-аутом 1 с и порогом 4 из 5; этап 2 — остальные ключевые цели с `failFast=2` и конкурентностью 16; ping-цели пропускаются). `ProcessManager` получил `setHoldCleanup` / `emitStatus`, `HealthCheck.check` — `failFast`; на время теста DNS-обход удерживается. Отчёты сохраняет `services/strategyTestStore.js` в `core/strategy-tests.json` (до 20 отчётов), IPC `profiles:test-last`, API `profiles.lastTest()`; UI «Профили» показывает последний отчёт.
+- **Списки и профили**: `list-main.txt` — 220 доменов, `list-exclude.txt` — 120 (убраны Steam/Twitch/Epic/Riot и др.), добавлен `ipset-telegram.txt` (13 подсетей). Во все 25 пресетов добавлен профиль `Telegram` (`--filter-tcp=80,443 --ipset=runtime/lists/ipset-telegram.txt --import=i --out-range=-n4 --payload=all --lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda:payload=all`). В `ListManager` добавлены read-only списки `ipset-telegram` («Telegram (IP-подсети)») и существующие `auto`, `popular`.
+- **Настройки**: в `settings.json` добавлены `dnsBypass` (bool, по умолчанию `true`) и `disabledCategories` (string[], до 64 элементов, по умолчанию `[]`); парсятся в `parseSettingsPatch`, валидируются по категориям `targets.json` в обработчике `settings:save`. UI: переключатель DNS-обхода и сетка сервисов в «Система → Настройки», модальное окно «Настроить» в блоке «Сервисы» на главной, карточка TikTok на главной.
+- **Прочее**: кнопка «GitHub · Zaiq» в «О приложении» ведёт на `https://github.com/zaibat228/Zaiq`; баннер нововведений — «Версия 3.1» (`pz.seen31`). `TGzaiqfix` из Zaiq 0.7.1 не дублировался: в PhantomZaiq уже есть встроенный Telegram-прокси TgWsProxy v1.12.0.
 
 ## Обзор
 
@@ -27,9 +37,13 @@ PhantomZaiq состоит из четырёх основных частей:
 | --- | --- |
 | `processManager.js` | Запуск/остановка `zaiq-engine.exe` или `zaiq-engine-stealth.exe`, абсолютизация `runtime/...` путей, проверка файлов списков, сбор логов (до 2000 записей / 1 048 576 символов, сообщение до 8192 символов), остановка служб `WinDivert` и `NetFltr01`, аварийная очистка |
 | `profileStore.js` | 25 встроенных профилей из `presets.json` + пользовательские копии; сборка аргументов движка (`globalArgs` → шаблоны `i`/`h` → профили через `--new`); импорт/экспорт копий |
-| `autoBypass.js` | Автоподбор стратегий по `list-auto.txt` (см. ниже) |
+| `autoBypass.js` | Автоподбор стратегий по `list-auto.txt` (DNS-first через DoH, тихий перебор до 3 кандидатов, память сервисов; см. ниже) |
 | `autoReaction.js` | Таймер проверки целей и действие при сбоях (`notify`, `restart`, `restart-and-notify`); пауза при VPN/обрывах/игре |
-| `healthCheck.js` | HTTPS-пробы (GET, редиректы вручную, `AbortSignal.timeout`) и ping для целей из `targets.json`; `checkSite(host)` для произвольных доменов |
+| `healthCheck.js` | HTTPS-пробы (GET, `AbortSignal.timeout`, DoH-фолбэк при DNS-подмене, статический хост для Telegram) и ping для целей из `targets.json`; `checkSite(host)` для произвольных доменов; поддержка `failFast` |
+| `dnsBypass.js`, `dohResolver.js` | DNS-обход: временный блок `hosts` (запись с повторами при EBUSY) и правила NRPT, DoH-резолвер (AdGuard в приоритете, Cloudflare/Google — резерв, без смешивания ответов) с проверкой TCP-доступности IP, автооткат |
+| `serviceRouting.js` | Карта сервисов, активные списки `list-*-active.txt`, фильтрация стратегий и DNS-записей выключенных сервисов |
+| `tiktokBypass.js` | TikTok-обход: подбор серверов, локальный Xray, PAC-сервер и системный `AutoConfigURL` |
+| `strategyTestStore.js` | Сохранение отчётов автоподбора (`core/strategy-tests.json`) |
 | `healthHistory.js` | История проверок (до 4320 точек, компактное JSON без отступов); `list("dashboard")` — последние 72 точки, `list("network")` — сводки за 1/7/30 дней, `list("ranking")` — рейтинг профилей |
 | `connectivity.js` | Определение адаптера AmneziaVPN, состояние `ConnectionState` (до 40 событий, пауза на 60 с после отключения), `tcpReachable`, `checkSites` (Instagram + 2 контрольных сайта, стадия `tcp`) |
 | `outages.js` | Наблюдение за `example.com` и `www.microsoft.com` (интервалы 0/30/60/300 с), журнал обрывов до 100 событий, сравнение IPv4/IPv6, экспорт JSON |
@@ -37,7 +51,7 @@ PhantomZaiq состоит из четырёх основных частей:
 | `workspace.js` | Проверка последнего релиза на GitHub (таймаут 9 с), диагностический отчёт без секретов, выгрузка окна (`workspace:release`) |
 | `routerManager.js` | SSH-подключение к роутеру (`ssh2`), TOFU-проверка ключа, DPAPI-шифрование пароля, автоопределение роутера |
 | `tgwsProxyManager.js` | Запуск `TgWsProxy.exe --portable` с локальным конфигом, контроль порта/процесса, ссылка `tg://proxy` |
-| `strategyTester.js` | Последовательный тест профилей с возвратом исходного состояния |
+| `strategyTester.js` | Двухэтапный быстрый автоподбор профилей (`failFast`, удержание DNS-обхода) с возвратом исходного состояния |
 | `snapshotManager.js` | Снимки `core/settings.json`, `core/profiles.json`, `config/presets.json`, `config/targets.json`, списков; ежедневная автокопия |
 | `settingsStore.js` | Валидация и последовательная атомарная запись `settings.json`, резервная копия `.last-good` |
 
@@ -49,7 +63,7 @@ PhantomZaiq состоит из четырёх основных частей:
 - `resources/config/presets.json` — 25 пресетов. Базовый `auto` («Авто-обход (сайты и игры)») включает профили:
   - `Auto QUIC` / `Auto TLS` — домены из `list-main.txt`, `list-main-user.txt`, `list-popular.txt` и авто-списка `list-auto.txt` (`--hostlist-auto`, пороги детектора 2 неудачные попытки за 120 с, 2 TCP-ретрансмиссии, 4 UDP-пакета без ответа);
   - `Auto TLS (без SNI)` / `Auto QUIC (без SNI)` — fallback для TLS/QUIC без имени домена;
-  - `Youtube`, `Discord Voice`, `Discord Media`, `GameFilter TCP`, `GameFilter UDP`, `Anti-Cheat (без вмешательства)`;
+  - `Youtube`, `Discord Voice`, `Discord Media`, `GameFilter TCP`, `GameFilter UDP`, `Anti-Cheat (без вмешательства)`, `Telegram` (ipset `ipset-telegram.txt`);
   - общие аргументы: перехват `--wf-tcp/udp-in/out=1-65535`, `--applist=anticheat:...` (EAC, BattlEye, Vanguard, FACEIT, ESEA, PunkBuster, GameGuard, XignCode3, EA AntiCheat, Denuvo, Ricochet, mhyprot, SGuard и др.), `--lua-init` для `blobs.lua`, `net-lib.lua`, `net-antidpi.lua`.
 - Шаблоны `i` (исключения подсетей `ipset-exclude*.txt`) и `h` (исключения доменов `list-exclude*.txt`, импорт `i`) подключаются блоками с `--new`; `ProcessManager.buildArgs` заменяет относительные пути `runtime/...` на абсолютные (cwd движка — `runtime/bin`).
 - **GameFilter**: только известные процессы (`--filter-app-status=known`), только `unknown`-payload, первые 4–6 пакетов. UDP использует `fake:blob=ACTIVE_GAME:repeats=8:badsum` (неверная контрольная сумма — сервер отбрасывает пакет), TCP — `tcp_ts=-600000`. Профиль `Anti-Cheat (без вмешательства)` стоит перед игровыми правилами и исключает трафик процессов анти-читов из десинка.
@@ -59,7 +73,7 @@ PhantomZaiq состоит из четырёх основных частей:
 
 ## Автоподбор стратегий (`AutoBypass`)
 
-`AutoBypass` опрашивает `runtime/lists/list-auto.txt` каждые 2 секунды.
+`AutoBypass` опрашивает `runtime/lists/list-auto.txt` каждую секунду.
 
 1. **Обнаружение доменов.** При первом тике набор известных доменов инициализируется текущим содержимым файла; новые строки попадают в очередь с записью в журнал.
 2. **Перепроверка при запуске движка (3.0.0).** При переходе движка из «не запущен» в «запущен» в очередь добавляются выученные домены, для которых:
@@ -68,20 +82,21 @@ PhantomZaiq состоит из четырёх основных частей:
    - запись `unreachable: true` старше 30 минут.
    
    Успешные домены повторно не проверяются. Пока движок выключен, очередь ждёт его запуска.
-3. **Проверка домена.** Для каждого хоста: задержка 1,5 с → проверка состояния движка → HTTPS-проба (`checkSite`, 4,5 с).
+3. **Проверка домена.** Для каждого хоста: задержка 250 мс → проверка состояния движка → HTTPS-проба (`checkSite`).
    - `ok` → сохраняется исход `{profileId, profileName, at, tuned: false}`.
-   - DNS-ошибка → хост пропускается.
+   - **DNS-first (3.1.0):** если проба не прошла (включая DNS-ошибку), `AutoBypass` спрашивает DoH (`resolveViaDoh`: AdGuard в приоритете, Cloudflare/Google — резерв, без смешивания ответов, с проверкой TCP:443), сравнивает доступные IP с системным DNS и, если DoH нашёл TCP-доступный адрес, которого нет у системного DNS, добавляет хост в динамический DNS-обход (`DnsBypass.addDynamicDomains`) и обновляет hosts/NRPT без перезапуска движка. Повторная проба `ok` → исход `{dnsFix: true, tuned: false, ip}`. Профиль не переключается, уведомления не показываются. Домены выключенных сервисов не добавляются.
+   - DNS-ошибка без рабочего DoH-адреса → хост пропускается.
    - **TCP-проверка (3.0.0):** `tcpReachable(host, 443, 2500)` разрешает все IP домена через системный DNS и пробует TCP-соединение с каждым. Если ни один IP не принимает соединение (и DNS не вернул ошибку), перебор стратегий не запускается, в журнал пишется предупреждение с IP-адресами и пояснением (блокировка по IP или проблема DNS), а в `auto-bypass.json` сохраняется `{unreachable: true}`.
    - Если запущена игра или запись трансляции (список процессов `GAMING_OR_STREAMING_PROCESSES`), перебор откладывается на 5 минут (`deferRetryMs`).
-   - Повторный перебор хоста — не чаще раза в 10 минут (`cooldownMs`); лимит 12 автоподборов за сессию.
-4. **Перебор кандидатов.** Порядок `CANDIDATE_ORDER`: `auto`, `origin`, `nimbus`, `cascade`, `lab`, `stealth`, `stealth-2`, `stealth-4`, `stealth-3`, `lite-prime`, `lite-2`, `vector`, `lite`, `nova`, `helix`, `flux`, `drift`. За один подбор берётся до 8 встроенных профилей, кроме текущего. Движок последовательно перезапускается с кандидатом (пауза 1,8 с) и проверяет хост. Найденный профиль сохраняется как активный (`settings.presetId`) и фиксируется `{tuned: true}`; если ничего не подошло — возвращается исходный профиль и пишется `{failed: true}`.
-5. **Пауза.** Перебор и фоновые проверки не выполняются, если `paused()`: активен адаптер AmneziaVPN (или прошло меньше 60 с после отключения), наблюдение за соединением зафиксировало недоступность обоих контрольных сайтов, включён режим «Играю» или автоматически обнаружена игра.
+   - Повторный перебор хоста — не чаще раза в 10 минут (`cooldownMs`); лимит 6 автоподборов за сессию.
+4. **Быстрый тихий перебор кандидатов (3.1.0).** Порядок формирования кандидатов: сохранённый профиль сервиса (`services[категория]` из `service-domains.json`), затем профили из рейтинга последнего отчёта автоподбора (`strategy-tests.json`, по убыванию score), затем последний успешный профиль и базовый `CANDIDATE_ORDER`: `auto`, `origin`, `nimbus`, `cascade`, `lab`, `stealth`, `stealth-2`, `stealth-4`, `stealth-3`, `lite-prime`, `lite-2`, `vector`, `lite`, `nova`, `helix`, `flux`, `drift`. Берётся не больше 3 кандидатов (`maxCandidates: 3`), кроме текущего; пауза после запуска 700 мс. На время перебора `ProcessManager.setHoldCleanup(true)` удерживает DNS-обход и не откатывает его на каждом перезапуске, а `AutoBypass.isTuning()` заставляет `main.js` не рассылать промежуточные статусы «выключено/включено» в UI и уведомления (в «Уведомлениях» не появляется серия переключений). После перебора статус отправляется один раз (`emitStatus`). Найденный профиль сохраняется как активный (`settings.presetId`), записывается в `services[категория]` и `lastSolvedProfileId` (для однотипных доменов сервиса сразу пробуется первым) и фиксируется `{tuned: true}`; если ничего не подошло — возвращается исходный профиль и пишется `{failed: true}`.
+5. **Пауза.** Перебор и фоновые проверки не выполняются, если `paused()`: активен адаптер AmneziaVPN (или прошло меньше 60 с после отключения), наблюдение за соединением зафиксировало недоступность обоих контрольных сайтов, включён режим «Играю», автоматически обнаружена игра или запущен `StrategyTester`. `AutoReaction` также приостанавливается, пока `AutoBypass` выполняет проверку/перебор.
 
-Исходы хранятся в `resources/core/auto-bypass.json` (атомарная запись через `.tmp` и `rename`).
+Исходы, память сервисов и `lastSolvedProfileId` хранятся в `resources/core/auto-bypass.json` (атомарная запись через `.tmp` и `rename`); динамические домены DNS-обхода — в `resources/core/dns-bypass-dynamic.json` (до 300 доменов).
 
 ## Сеть и диагностика
 
-- **Цели проверки** (`resources/config/targets.json`): 16 целей — Discord (4), YouTube (4), Google (2), Cloudflare (2), публичные DNS 1.1.1.1/1.0.0.1/8.8.8.8/8.8.4.4 (ping). Проверка «Проверить всё» на главной не включает Instagram.
+- **Цели проверки** (`resources/config/targets.json`): 63 цели по 34 категориям — Discord, YouTube, Google, Cloudflare, публичные DNS (ping 1.1.1.1/1.0.0.1/8.8.8.8/8.8.4.4), Instagram, Telegram, Threads, X, TikTok, Steam, Twitch, Epic Games, Riot Games, League of Legends, Valorant, GOG, Battle.net, EA App, Ubisoft Connect, Rockstar Games, WhatsApp, Signal, Element, Matrix, Reddit, Bluesky, Pinterest, Tumblr, SoundCloud, GitHub, Notion, Figma, Canva. Цели выключенных категорий исключаются из проверок (`activeTargets`). Кнопка «Проверить» на главной проверяет все включённые цели; для Instagram остаётся отдельная серия «Обрывы связи и Instagram».
 - **Обрывы связи и Instagram** (`services/connectivity.js`, `ui/src/ConnectionCheck.tsx`): по нажатию выполняются 5 серий HTTPS-проверок `www.instagram.com`, `example.com`, `www.microsoft.com` с паузой 15 с; серия останавливается при скрытии окна, уходе со страницы или игровом режиме. Результат содержит `stage`:
   - `http` — получен HTTP-ответ (включая 3xx/4xx/5xx);
   - `dns` — ошибка разрешения имени;
@@ -114,7 +129,8 @@ PhantomZaiq состоит из четырёх основных частей:
 | --- | --- | --- |
 | `settings.json`, `settings.json.last-good` | `resources/core/` | Настройки движка; запись через `.tmp` + `rename`, резервная копия предыдущего состояния |
 | `profiles.json` | `resources/core/` | Пользовательские профили |
-| `auto-bypass.json` | `resources/core/` | Исходы автоподбора (`solved`, `tuned`, `failed`, `unreachable`) |
+| `auto-bypass.json` | `resources/core/` | Исходы автоподбора (`tuned`, `failed`, `unreachable`, `dnsFix`), память сервисов (`services`) и `lastSolvedProfileId` |
+| `dns-bypass-dynamic.json` | `resources/core/` | Динамические домены DNS-обхода, найденные `AutoBypass` через DoH (до 300) |
 | `history.json` | `resources/core/` | История проверок (до 4320 точек) |
 | `snapshots/<id>/` | `resources/core/` | Снимки настроек/профилей/списков; ежедневная автокопия |
 | `router.json` | `resources/core/` | Настройки роутера, пароль — DPAPI (`safeStorage`), отпечаток SSH-ключа |

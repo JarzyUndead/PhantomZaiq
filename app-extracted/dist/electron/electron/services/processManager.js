@@ -8,6 +8,7 @@ const node_child_process_1 = require("node:child_process");
 const node_fs_1 = require("node:fs");
 const node_path_1 = __importDefault(require("node:path"));
 const node_util_1 = require("node:util");
+const serviceRouting_1 = require("./serviceRouting");
 const execFileAsync = (0, node_util_1.promisify)(node_child_process_1.execFile);
 const LOG_LIMIT = 2000;
 const LOG_CHARS = 1024 * 1024;
@@ -88,6 +89,7 @@ class ProcessManager {
     logSequence = 0;
     stdoutBuffer = "";
     stderrBuffer = "";
+    holdCleanup = false;
     constructor(options) {
         this.projectRoot = options.projectRoot;
         this.engineDir = node_path_1.default.join(this.projectRoot, "runtime");
@@ -98,8 +100,38 @@ class ProcessManager {
         this.onLog = options.onLog;
         this.prepare = options.prepare ?? null;
         this.getSettings = options.getSettings ?? null;
+        this.getDisabledCategories = options.getDisabledCategories ?? null;
+        this.onBeforeStart = options.onBeforeStart ?? null;
+        this.onAfterStop = options.onAfterStop ?? null;
         this.stealthActive = false;
         void this.refreshDriver();
+    }
+    emitStatus() {
+        this.onStatus(this.snapshot());
+    }
+    /** Не выполнять очистку после остановки (например, на время автоподбора). */
+    setHoldCleanup(hold) {
+        this.holdCleanup = hold;
+    }
+    async runBeforeStart() {
+        if (!this.onBeforeStart)
+            return;
+        try {
+            await this.onBeforeStart();
+        }
+        catch (error) {
+            this.appendLog("warn", "system", `Не удалось выполнить подготовку перед запуском: ${error instanceof Error ? error.message : String(error)}`);
+        }
+    }
+    async runAfterStop() {
+        if (this.holdCleanup || !this.onAfterStop)
+            return;
+        try {
+            await this.onAfterStop();
+        }
+        catch (error) {
+            this.appendLog("warn", "system", `Не удалось выполнить очистку после остановки: ${error instanceof Error ? error.message : String(error)}`);
+        }
     }
     hasProcess() {
         return this.child !== null;
@@ -150,15 +182,27 @@ class ProcessManager {
             return this.snapshot();
         }
         this.stealthActive = stealth;
-        const leftovers = await this.findEnginePids();
-        this.duplicatePids = leftovers;
-        for (const pid of leftovers) {
-            this.appendLog("warn", "system", `${ENGINE_LABEL} уже запущен (PID ${pid}), останавливаю`);
-            await this.killPid(pid);
+        if (!this.holdCleanup) {
+            const leftovers = await this.findEnginePids();
+            this.duplicatePids = leftovers;
+            for (const pid of leftovers) {
+                this.appendLog("warn", "system", `${ENGINE_LABEL} уже запущен (PID ${pid}), останавливаю`);
+                await this.killPid(pid);
+            }
+            if (leftovers.length > 0)
+                this.duplicatePids = [];
         }
-        if (leftovers.length > 0)
+        else {
             this.duplicatePids = [];
-        for (const name of this.prepare?.() ?? []) {
+        }
+        let repairedLists = [];
+        try {
+            repairedLists = this.prepare?.() ?? [];
+        }
+        catch (error) {
+            this.appendLog("warn", "system", `Не удалось подготовить файлы списков: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        for (const name of repairedLists) {
             this.appendLog("warn", "system", `Пользовательский список ${name} был пустым — добавлена заглушка`);
         }
         const args = this.buildArgs(plan.args);
@@ -169,6 +213,7 @@ class ProcessManager {
             this.appendLog("error", "system", this.lastError);
             return this.snapshot();
         }
+        await this.runBeforeStart();
         this.appendLog("info", "system", `Запуск: ${plan.profile.name} (${plan.preset.id}), аргументов: ${args.length}${stealth ? " (скрытый драйвер)" : ""}`);
         this.presetId = plan.preset.id;
         this.presetName = plan.preset.name;
@@ -191,6 +236,7 @@ class ProcessManager {
             this.lastError = message;
             this.appendLog("error", "system", `Ошибка запуска сетевого движка: ${message}`);
             this.setState("error");
+            void this.runAfterStop();
         });
         child.on("exit", (code, signal) => {
             this.flushStreams();
@@ -207,16 +253,19 @@ class ProcessManager {
             if (code === 0) {
                 this.appendLog("warn", "system", `${ENGINE_LABEL} завершился (код 0)`);
                 this.setState("stopped");
+                void this.runAfterStop();
                 return;
             }
             const reason = signal ? `сигнал ${signal}` : `код ${code ?? "неизвестен"}`;
             this.lastError = `${ENGINE_LABEL} неожиданно завершился: ${reason}`;
             this.appendLog("error", "system", this.lastError);
             this.setState("error");
+            void this.runAfterStop();
         });
         this.startedAt = Date.now();
         this.setState("running");
-        await this.refreshDriver();
+        if (!this.holdCleanup)
+            await this.refreshDriver();
         return this.snapshot();
     }
     async stop() {
@@ -226,6 +275,7 @@ class ProcessManager {
             this.startedAt = null;
             this.lastError = null;
             this.setState("stopped");
+            await this.runAfterStop();
             return this.snapshot();
         }
         this.setState("stopping");
@@ -247,6 +297,7 @@ class ProcessManager {
         this.lastError = null;
         await this.stopWinDivertService();
         this.setState("stopped");
+        await this.runAfterStop();
         return this.snapshot();
     }
     /** Останавливает службы драйвера (WinDivert / NetFltr01), чтобы файлы драйвера не оставались занятыми. */
@@ -317,7 +368,8 @@ class ProcessManager {
         }
     }
     buildArgs(args) {
-        return args.map((arg) => this.absolutize(arg));
+        const disabled = this.getDisabledCategories?.() ?? [];
+        return (0, serviceRouting_1.filterDisabledStrategyBlocks)(args, disabled).map((arg) => this.absolutize((0, serviceRouting_1.rewriteActiveListArg)(arg)));
     }
     /** Преобразует относительные пути runtime/... в абсолютные (cwd = runtime/bin). */
     absolutize(arg) {

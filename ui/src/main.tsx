@@ -45,7 +45,7 @@ function Shell(){
     api.desktop.connection().then(setConnection).catch(e=>console.warn(e));
     return api.desktop.onConnection(setConnection);
   },[]);
-  const [whatsNew,setWhatsNew]=useState(()=>!welcome && !localStorage.getItem("pz.seen30"));
+  const [whatsNew,setWhatsNew]=useState(()=>!welcome && !localStorage.getItem("pz.seen31"));
   const [recoveryNote,setRecoveryNote]=useState("");
   useEffect(()=>{
     api.desktop.prefsState().then(state=>{
@@ -139,7 +139,7 @@ function Shell(){
               {" · "}{t("фоновые смены профиля и авто-реакция на паузе","background profile changes and automatic response paused")}</span>
               <button onClick={()=>nav("network")}>{t("Проверить сеть","Check network")}</button></div>}
             {recoveryNote&&<div className="banner" role="status">{recoveryNote}<button onClick={()=>setRecoveryNote("")}>{t("Понятно","Dismiss")}</button></div>}
-            {whatsNew&&page==="dashboard"&&<div className="banner"><span><strong>{t("Версия","Version")} 3.0</strong> · {t("Автоподбор перепроверяет выученные домены, а проверка Instagram показывает недоступный IP","Auto-tune rechecks learned domains, and the Instagram check reports an unreachable IP")}</span><button aria-label={t("Скрыть нововведения","Dismiss")} onClick={()=>{localStorage.setItem("pz.seen30","1");setWhatsNew(false)}}><X size={17}/></button></div>}
+            {whatsNew&&page==="dashboard"&&<div className="banner"><span><strong>{t("Версия","Version")} 3.1</strong> · {t("DNS-обход Instagram и TikTok, 34 сервиса с переключателями, быстрый автоподбор","Instagram and TikTok DNS bypass, 34 services with toggles, fast autopick")}</span><button aria-label={t("Скрыть нововведения","Dismiss")} onClick={()=>{localStorage.setItem("pz.seen31","1");setWhatsNew(false)}}><X size={17}/></button></div>}
             <div className="page-enter flex flex-col gap-4" key={page}>
               {page!=="dashboard"&&<h1 className="font-semibold">{title}</h1>}
               <Suspense fallback={<p>{t("Загрузка…","Loading…")}</p>}>
@@ -161,7 +161,7 @@ function Shell(){
     </div>
     {mini&&<div className="mini-window"><button title="Переключить" disabled={engine.busy||!engine.settings} onClick={()=>engine.toggle().catch(fail)}><Power/></button>{state}<button title="Развернуть" onClick={()=>size(false)}><Maximize2 size={17}/></button></div>}
     <Commands open={palette&&!mini} onClose={()=>setPalette(false)} onNavigate={nav} onOpenOnboarding={()=>setWelcome(true)}/>
-    <Welcome open={welcome&&!mini} onClose={()=>{setWelcome(false);localStorage.setItem("pz.seen30","1")}}/>
+    <Welcome open={welcome&&!mini} onClose={()=>{setWelcome(false);localStorage.setItem("pz.seen31","1")}}/>
   </>;
 }
 createRoot(document.getElementById("root")!).render(<Recovery><Notifications><Engine><Shell/></Engine></Notifications></Recovery>);

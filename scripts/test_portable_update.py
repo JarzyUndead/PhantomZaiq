@@ -72,7 +72,7 @@ class PortableTests(unittest.TestCase):
 
     def test_local_releases(self):
         dist = Path(__file__).resolve().parents[1] / "dist"
-        before, after = [dist / f"PhantomZaiq-Portable-{v}.zip" for v in ("2.9.0", "3.0.0")]
+        before, after = [dist / f"PhantomZaiq-Portable-{v}.zip" for v in ("3.0.0", "3.1.0")]
         if not (before.exists() and after.exists()):
             self.skipTest("Requires both local Portable archives")
         def checksum(file):

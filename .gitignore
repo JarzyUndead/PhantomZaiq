@@ -31,3 +31,11 @@ Desktop.ini
 .DS_Store
 *.tmp
 *.bak
+
+# Сгенерированные активные списки и данные новых сервисов
+/resources/runtime/lists/*-active.txt
+/resources/core/strategy-tests.json
+/resources/core/tiktok.json
+/resources/core/dns-bypass-dynamic.json
+/resources/core/tiktok/
+/OriginalZaiq/

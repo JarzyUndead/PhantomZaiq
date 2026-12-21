@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-15T12:26:44.106Z",
-  "source": "PhantomZaiq built-in targets",
+  "generatedAt": "2026-12-20T14:52:37.661Z",
+  "source": "Zaiq built-in targets",
   "targets": [
     {
       "key": "DiscordMain",
@@ -98,12 +98,294 @@
       "category": "public dns (ping-only)",
       "kind": "ping",
       "host": "8.8.4.4"
+    },
+    {
+      "key": "InstagramWeb",
+      "category": "instagram",
+      "kind": "https",
+      "url": "https://www.instagram.com"
+    },
+    {
+      "key": "InstagramAPI",
+      "category": "instagram",
+      "kind": "https",
+      "url": "https://i.instagram.com"
+    },
+    {
+      "key": "InstagramCDN",
+      "category": "instagram",
+      "kind": "https",
+      "url": "https://static.cdninstagram.com"
+    },
+    {
+      "key": "TelegramWeb",
+      "category": "telegram",
+      "kind": "https",
+      "url": "https://web.telegram.org"
+    },
+    {
+      "key": "TelegramOrg",
+      "category": "telegram",
+      "kind": "https",
+      "url": "https://telegram.org"
+    },
+    {
+      "key": "TelegramShort",
+      "category": "telegram",
+      "kind": "https",
+      "url": "https://t.me"
+    },
+    {
+      "key": "ThreadsMain",
+      "category": "threads",
+      "kind": "https",
+      "url": "https://www.threads.com"
+    },
+    {
+      "key": "ThreadsNet",
+      "category": "threads",
+      "kind": "https",
+      "url": "https://www.threads.net"
+    },
+    {
+      "key": "XMain",
+      "category": "x",
+      "kind": "https",
+      "url": "https://x.com"
+    },
+    {
+      "key": "XAPI",
+      "category": "x",
+      "kind": "https",
+      "url": "https://api.x.com"
+    },
+    {
+      "key": "XCDN",
+      "category": "x",
+      "kind": "https",
+      "url": "https://abs.twimg.com"
+    },
+    {
+      "key": "InstagramCaptcha",
+      "category": "instagram",
+      "kind": "https",
+      "url": "https://www.fbsbx.com/"
+    },
+    {
+      "key": "TikTokWeb",
+      "category": "tiktok",
+      "kind": "https",
+      "url": "https://www.tiktok.com/"
+    },
+    {
+      "key": "TikTokCDN",
+      "category": "tiktok",
+      "kind": "https",
+      "url": "https://www.tiktokv.com/"
+    },
+    {
+      "key": "TikTokStatic",
+      "category": "tiktok",
+      "kind": "https",
+      "url": "https://sf16-website-login.neutral.ttwstatic.com/"
+    },
+    {
+      "key": "SteamStore",
+      "category": "steam",
+      "kind": "https",
+      "url": "https://store.steampowered.com/"
+    },
+    {
+      "key": "SteamCommunity",
+      "category": "steam",
+      "kind": "https",
+      "url": "https://steamcommunity.com/"
+    },
+    {
+      "key": "SteamImage",
+      "category": "steam",
+      "kind": "https",
+      "url": "https://shared.steamstatic.com/store_item_assets/steam/apps/730/header.jpg"
+    },
+    {
+      "key": "TwitchWeb",
+      "category": "twitch",
+      "kind": "https",
+      "url": "https://www.twitch.tv/"
+    },
+    {
+      "key": "TwitchCDN",
+      "category": "twitch",
+      "kind": "https",
+      "url": "https://static.twitchcdn.net/"
+    },
+    {
+      "key": "EpicStore",
+      "category": "epic",
+      "kind": "https",
+      "url": "https://store.epicgames.com/"
+    },
+    {
+      "key": "EpicCDN",
+      "category": "epic",
+      "kind": "https",
+      "url": "https://cdn2.unrealengine.com/"
+    },
+    {
+      "key": "RiotWeb",
+      "category": "riot",
+      "kind": "https",
+      "url": "https://www.riotgames.com/"
+    },
+    {
+      "key": "LeagueOfLegends",
+      "category": "leagueoflegends",
+      "kind": "https",
+      "url": "https://www.leagueoflegends.com/"
+    },
+    {
+      "key": "Valorant",
+      "category": "valorant",
+      "kind": "https",
+      "url": "https://playvalorant.com/"
+    },
+    {
+      "key": "GOG",
+      "category": "gog",
+      "kind": "https",
+      "url": "https://www.gog.com/"
+    },
+    {
+      "key": "Blizzard",
+      "category": "blizzard",
+      "kind": "https",
+      "url": "https://www.blizzard.com/"
+    },
+    {
+      "key": "EA",
+      "category": "ea",
+      "kind": "https",
+      "url": "https://www.ea.com/"
+    },
+    {
+      "key": "Ubisoft",
+      "category": "ubisoft",
+      "kind": "https",
+      "url": "https://www.ubisoft.com/"
+    },
+    {
+      "key": "Rockstar",
+      "category": "rockstar",
+      "kind": "https",
+      "url": "https://www.rockstargames.com/"
+    },
+    {
+      "key": "WhatsApp",
+      "category": "whatsapp",
+      "kind": "https",
+      "url": "https://web.whatsapp.com/"
+    },
+    {
+      "key": "Signal",
+      "category": "signal",
+      "kind": "https",
+      "url": "https://signal.org/"
+    },
+    {
+      "key": "Element",
+      "category": "element",
+      "kind": "https",
+      "url": "https://app.element.io/"
+    },
+    {
+      "key": "Matrix",
+      "category": "matrix",
+      "kind": "https",
+      "url": "https://matrix.org/"
+    },
+    {
+      "key": "Reddit",
+      "category": "reddit",
+      "kind": "https",
+      "url": "https://www.reddit.com/"
+    },
+    {
+      "key": "Bluesky",
+      "category": "bluesky",
+      "kind": "https",
+      "url": "https://bsky.app/"
+    },
+    {
+      "key": "Pinterest",
+      "category": "pinterest",
+      "kind": "https",
+      "url": "https://www.pinterest.com/"
+    },
+    {
+      "key": "Tumblr",
+      "category": "tumblr",
+      "kind": "https",
+      "url": "https://www.tumblr.com/"
+    },
+    {
+      "key": "SoundCloud",
+      "category": "soundcloud",
+      "kind": "https",
+      "url": "https://soundcloud.com/"
+    },
+    {
+      "key": "SoundCloudAPI",
+      "category": "soundcloud",
+      "kind": "https",
+      "url": "https://api-v2.soundcloud.com/"
+    },
+    {
+      "key": "SoundCloudAssets",
+      "category": "soundcloud",
+      "kind": "https",
+      "url": "https://a-v2.sndcdn.com/"
+    },
+    {
+      "key": "SoundCloudArtwork",
+      "category": "soundcloud",
+      "kind": "https",
+      "url": "https://i1.sndcdn.com/"
+    },
+    {
+      "key": "SoundCloudAudio",
+      "category": "soundcloud",
+      "kind": "https",
+      "url": "https://cf-hls-media.sndcdn.com/"
+    },
+    {
+      "key": "GitHub",
+      "category": "github",
+      "kind": "https",
+      "url": "https://github.com/"
+    },
+    {
+      "key": "Notion",
+      "category": "notion",
+      "kind": "https",
+      "url": "https://www.notion.so/"
+    },
+    {
+      "key": "Figma",
+      "category": "figma",
+      "kind": "https",
+      "url": "https://www.figma.com/"
+    },
+    {
+      "key": "Canva",
+      "category": "canva",
+      "kind": "https",
+      "url": "https://www.canva.com/"
     }
   ],
   "lists": {
     "main": {
       "path": "runtime/lists/list-main.txt",
-      "entries": 60,
+      "entries": 220,
       "description": "Домены для обработки (TLS/QUIC)"
     },
     "google": {
@@ -125,6 +407,11 @@
       "path": "runtime/lists/ipset-exclude.txt",
       "entries": 13,
       "description": "IP-подсети, исключённые из обработки"
+    },
+    "ipsetTelegram": {
+      "path": "runtime/lists/ipset-telegram.txt",
+      "entries": 13,
+      "description": "IP-подсети дата-центров Telegram (MTProto)"
     }
   },
   "userLists": [

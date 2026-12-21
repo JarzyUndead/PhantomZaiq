@@ -185,3 +185,32 @@ main .pz-panel, main section.rounded-2xl { background:color-mix(in srgb,var(--su
 }
 @media(max-width:980px) { .split {grid-template-columns:1fr} }
 @media(prefers-reduced-motion:reduce) { .drag-region img {animation:none} }
+
+/* services visibility modal (ported from Zaiq 0.7.1) */
+.svc-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:8px}
+.svc-item {display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--line);border-radius:12px;background:var(--soft);cursor:pointer}
+.svc-item.off {opacity:.55}
+.svc-ico {width:30px;height:30px;border-radius:9px;display:flex;align-items:center;justify-content:center;background:rgba(124,58,237,.18);border:1px solid var(--line);color:var(--accent2);flex:none}
+.svc-meta {flex:1;min-width:0;display:flex;flex-direction:column}
+.svc-meta b {font-size:13px;font-weight:600}
+.svc-meta small {font-size:11px;color:var(--color-slate-400);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.svc-item input {width:16px;height:16px;accent-color:var(--accent2);flex:none}
+.svc-backdrop {position:fixed;inset:0;z-index:80;display:flex;align-items:center;justify-content:center;background:rgba(4,2,10,.66);backdrop-filter:blur(4px);padding:16px}
+.svc-modal {width:760px;max-width:94vw;max-height:90vh;display:flex;flex-direction:column;border-radius:20px;border:1px solid var(--line);background:var(--surface,#130c25);box-shadow:0 28px 80px -20px rgba(0,0,0,.9);overflow:hidden}
+.svc-head {display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:16px 18px;border-bottom:1px solid var(--line)}
+.svc-head h2 {margin:0;font-size:16px;font-weight:700}
+.svc-head p {margin:4px 0 0;font-size:12px;color:var(--color-slate-400);line-height:1.45}
+.svc-body {padding:14px 18px;overflow-y:auto;min-height:0;flex:1}
+.svc-foot {display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 18px;border-top:1px solid var(--line)}
+.pz-dash-grid .pz-dash-services header {align-items:center;gap:8px}
+.pz-dash-grid .pz-dash-services header .pz-btn-row {display:flex;gap:8px}
+.pz-dash-grid .pz-dash-services header .svc-tune {background:transparent;border:1px solid var(--line);color:inherit}
+.tiktok-card {display:flex;align-items:center;gap:14px;padding:14px 18px}
+.tiktok-card .tiktok-ico {width:40px;height:40px;border-radius:12px;display:flex;align-items:center;justify-content:center;background:rgba(124,58,237,.18);border:1px solid var(--line);color:var(--accent2);flex:none}
+.tiktok-card .tiktok-meta {flex:1;min-width:0}
+.tiktok-card .tiktok-meta b {display:block;font-size:13.5px;font-weight:700}
+.tiktok-card .tiktok-meta small {display:block;margin-top:2px;font-size:11.5px;color:var(--color-slate-400)}
+.tiktok-card .tiktok-actions {display:flex;gap:8px;flex:none;align-items:center}
+.tiktok-card .dot {width:8px;height:8px;border-radius:50%;background:#64748b;display:inline-block;margin-right:6px}
+.tiktok-card .dot.ok {background:var(--ok,#34d399)} .tiktok-card .dot.busy {background:#fbbf24} .tiktok-card .dot.err {background:var(--err,#fb7185)}
+@media(max-width:980px){.svc-grid{grid-template-columns:minmax(0,1fr)}}

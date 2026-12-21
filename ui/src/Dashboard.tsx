@@ -1,8 +1,10 @@
 import {useEffect,useState} from "react";
 import {t} from "./language";
-import {ChevronDown,Power,RefreshCw,RotateCw} from "lucide-react";
+import {ChevronDown,Music2,Power,RefreshCw,RotateCw} from "lucide-react";
 import {History,Integrations,useEngine,useNotices} from "pz-legacy";
-import {api,type Category,type Info,type Point,type Prefs} from "./api";
+import {api,type Category,type Info,type Point,type Prefs,type TikTokState} from "./api";
+import {ServicesModal} from "./ServiceVisibility";
+import {categoriesFromTargets,type ServiceCategoryVisual} from "./services";
 
 function Uptime({start,mini}:{start:string;mini:boolean}){
   const [now,setNow]=useState(Date.now);
@@ -29,6 +31,10 @@ export default function Dashboard({onNavigate,paused,mini,prefs}:{onNavigate:(id
   const [points,setPoints]=useState<Point[]>([]),[info,setInfo]=useState<Info>(),[checking,setChecking]=useState(false);
   const [manual,setManual]=useState<Category[]>();
   const [count,setCount]=useState(0);
+  const [disabled,setDisabled]=useState<string[]>([]);
+  const [categories,setCategories]=useState<ServiceCategoryVisual[]>(()=>categoriesFromTargets([]));
+  const [servicesOpen,setServicesOpen]=useState(false),[servicesBusy,setServicesBusy]=useState(false);
+  const [tiktok,setTiktok]=useState<TikTokState>(),[tiktokBusy,setTiktokBusy]=useState(false);
   const fail=(e:unknown)=>notices.push("error",t("Не удалось выполнить действие","Action failed"),String(e));
   useEffect(()=>{
     let mounted=true;
@@ -41,12 +47,34 @@ export default function Dashboard({onNavigate,paused,mini,prefs}:{onNavigate:(id
       }).catch(fail);
     };
     const off=api.history.onPoint(()=>{refresh();setManual(undefined)});
+    const offSettings=api.settings.onChange(s=>setDisabled(Array.isArray(s?.disabledCategories)?s.disabledCategories:[]));
+    const offTikTok=api.tiktok.onState(s=>{if(s&&typeof s==="object")setTiktok(s)});
     document.addEventListener("visibilitychange",refresh);
     refresh();
     api.app.info().then(data=>{if(mounted)setInfo(data)}).catch(fail);
+    api.targets.list().then(r=>{if(mounted)setCategories(categoriesFromTargets(r?.targets))}).catch(()=>{});
+    api.settings.get().then(s=>{if(mounted)setDisabled(Array.isArray(s?.disabledCategories)?s.disabledCategories:[])}).catch(()=>{});
+    api.tiktok.state().then(s=>{if(mounted&&s&&typeof s==="object")setTiktok(s)}).catch(()=>{});
     engine.reloadProfiles().catch(fail);
-    return ()=>{mounted=false;off();document.removeEventListener("visibilitychange",refresh)};
+    return ()=>{mounted=false;off();offSettings();offTikTok();document.removeEventListener("visibilitychange",refresh)};
   },[]);
+  async function updateServices(next:string[]){
+    if(servicesBusy)return;
+    setServicesBusy(true);
+    try{
+      const saved=await api.settings.save({disabledCategories:next});
+      setDisabled(Array.isArray(saved?.disabledCategories)?saved.disabledCategories:next);
+    }catch(e){fail(e)}finally{setServicesBusy(false)}
+  }
+  async function tiktokAction(action:"open"|"disable"){
+    if(tiktokBusy)return;
+    setTiktokBusy(true);
+    try{
+      const next=action==="open"?await api.tiktok.open():await api.tiktok.disable();
+      if(next&&typeof next==="object")setTiktok(next);
+      if(action==="open"&&next?.phase==="error")notices.push("error",t("TikTok не подключился","TikTok did not connect"),next.error??"");
+    }catch(e){fail(e)}finally{setTiktokBusy(false)}
+  }
   async function check(){
     setChecking(true);
     try {
@@ -65,7 +93,8 @@ export default function Dashboard({onNavigate,paused,mini,prefs}:{onNavigate:(id
       notices.push(report.passed===report.total?"success":"warning",`${t("Доступно","Reachable")}: ${report.passed}/${report.total}`);
     }catch(e){fail(e)}finally{setChecking(false)}
   }
-  const last=points.at(-1), services=manual??last?.categories??[];
+  const last=points.at(-1), allServices=manual??last?.categories??[];
+  const services=allServices.filter(c=>!disabled.includes(c.name.toLowerCase()));
   const time=last?new Date(last.at).toLocaleTimeString("ru-RU"):"";
   const state=status?.state??"loading";
   const title=({running:t("Защита включена","Protection on"),starting:t("Включение…","Starting…"),stopping:t("Остановка…","Stopping…"),stopped:t("Защита выключена","Protection off"),error:t("Ошибка запуска","Start failed")} as Record<string,string>)[state]??t("Проверка…","Checking…");
@@ -107,6 +136,31 @@ export default function Dashboard({onNavigate,paused,mini,prefs}:{onNavigate:(id
       </div>
     </section>
     {!!warnings.length&&<div className="banner">{warnings.join(" ")}</div>}
+    {(()=>{
+      const phase=tiktok?.phase??"off", starting=phase==="starting", connected=phase==="connected", failed=phase==="error";
+      const statusText=connected
+        ?t(`Подключено: ${tiktok?.countryName??"зарубежный сервер"}${tiktok?.latencyMs!=null?` · ${tiktok.latencyMs} мс`:""} · через прокси идёт только трафик TikTok`,
+            `Connected: ${tiktok?.countryName??"foreign server"}${tiktok?.latencyMs!=null?` · ${tiktok.latencyMs} ms`:""} · only TikTok traffic goes through the proxy`)
+        :starting
+          ?t(`Подбираем рабочий сервер… проверено ${tiktok?.checked??0}${tiktok?.poolSize?` · готово серверов: ${tiktok.poolSize}`:""}`,
+              `Looking for a working server… checked ${tiktok?.checked??0}${tiktok?.poolSize?` · ready servers: ${tiktok.poolSize}`:""}`)
+          :failed
+            ?tiktok?.error??t("Не удалось подключиться. Нажмите «Повторить».","Connection failed. Press Retry.")
+            :t("Обход TikTok через локальный Xray: автоподбор зарубежного сервера и системный PAC только для TikTok.","TikTok bypass via local Xray: automatic foreign server selection and a system PAC for TikTok only.");
+      return <section className="pz-panel tiktok-card" aria-label="TikTok">
+        <span className="tiktok-ico"><Music2 size={19} strokeWidth={1.8} aria-hidden/></span>
+        <div className="tiktok-meta">
+          <b><span className={`dot ${connected?"ok":starting?"busy":failed?"err":""}`}/>TikTok</b>
+          <small>{statusText}</small>
+        </div>
+        <div className="tiktok-actions">
+          {connected&&<button className="pz-btn" disabled={tiktokBusy} onClick={()=>tiktokAction("disable")}>{t("Выключить","Disable")}</button>}
+          <button className="pz-btn primary" disabled={tiktokBusy||starting||paused} onClick={()=>tiktokAction("open")}>
+            {starting?t("Подбор сервера…","Picking server…"):connected?t("Открыть TikTok","Open TikTok"):failed?t("Повторить","Retry"):t("Включить TikTok","Enable TikTok")}
+          </button>
+        </div>
+      </section>;
+    })()}
     {!!visible.length&&<div className="pz-dash-grid custom-layout" data-layout={paired?pair[0]:"stack"}>
       {visible.map(key=>key==="history"?
       <section key={key} className="rounded-2xl pz-dash-history">
@@ -114,7 +168,10 @@ export default function Dashboard({onNavigate,paused,mini,prefs}:{onNavigate:(id
         <History points={points} onClear={()=>{if(confirm(t("Очистить историю доступности?","Clear availability history?")))api.history.clear().then(()=>{setPoints([]);setCount(0);setManual(undefined)}).catch(fail)}}/>
       </section>:key==="services"?
       <section key={key} className="rounded-2xl pz-dash-services">
-        <header><h2>{t("Сервисы","Services")}</h2><button disabled={checking} onClick={check}><RefreshCw size={14} className={checking?"animate-spin":""}/>{checking?t("Проверка…","Checking…"):t("Проверить","Check")}</button></header>
+        <header><h2>{t("Сервисы","Services")}</h2><div className="pz-btn-row">
+          <button className="svc-tune" type="button" onClick={()=>setServicesOpen(true)}>{t("Настроить","Configure")}</button>
+          <button disabled={checking} onClick={check}><RefreshCw size={14} className={checking?"animate-spin":""}/>{checking?t("Проверка…","Checking…"):t("Проверить","Check")}</button>
+        </div></header>
         {!services.length?<p>{t("Нажмите «Проверить», чтобы узнать доступность сервисов.","Press Check to test service availability.")}</p>:<div className="flex">
           {services.map(c=><span key={c.name} className="inline-flex items-center" title={`${c.passed}/${c.total}`}>
             <i className={`service-dot ${c.passed===c.total?"good":c.passed?"partial":"bad"}`}/>{c.name}
@@ -125,5 +182,6 @@ export default function Dashboard({onNavigate,paused,mini,prefs}:{onNavigate:(id
       </section>:
       <Integrations key={key} onNavigate={onNavigate}/>)}
     </div>}
+    <ServicesModal open={servicesOpen} categories={categories} disabled={disabled} busy={servicesBusy} onChange={updateServices} onClose={()=>setServicesOpen(false)}/>
   </div>;
 }

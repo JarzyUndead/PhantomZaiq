@@ -18,6 +18,8 @@ exports.DEFAULT_SETTINGS = {
     gameMode: false,
     quiet: false,
     stealthDriver: false,
+    dnsBypass: true,
+    disabledCategories: [],
     healthTimeoutMs: 4000,
     autoReaction: {
         enabled: false,
@@ -29,7 +31,7 @@ exports.DEFAULT_SETTINGS = {
 };
 class SettingsStore {
     filePath;
-    settings = { ...exports.DEFAULT_SETTINGS, autoReaction: { ...exports.DEFAULT_SETTINGS.autoReaction } };
+    settings = { ...exports.DEFAULT_SETTINGS, disabledCategories: [], autoReaction: { ...exports.DEFAULT_SETTINGS.autoReaction } };
     constructor(options) {
         this.filePath = node_path_1.default.join(options.projectRoot, "core", "settings.json");
     }
@@ -45,7 +47,7 @@ class SettingsStore {
         return this.get();
     }
     get() {
-        return { ...this.settings, autoReaction: { ...this.settings.autoReaction } };
+        return { ...this.settings, disabledCategories: [...this.settings.disabledCategories], autoReaction: { ...this.settings.autoReaction } };
     }
     pending = Promise.resolve();
     save(patch) {
@@ -79,6 +81,24 @@ function clamp(value, min, max) {
 function isAction(value) {
     return ACTIONS.includes(value);
 }
+function normalizeDisabledCategories(value) {
+    if (!Array.isArray(value))
+        return [];
+    const result = [];
+    const seen = new Set();
+    for (const item of value) {
+        if (typeof item !== "string")
+            continue;
+        const id = item.trim().toLowerCase().slice(0, 80);
+        if (id.length === 0 || seen.has(id))
+            continue;
+        seen.add(id);
+        result.push(id);
+        if (result.length >= 64)
+            break;
+    }
+    return result;
+}
 function mergeAutoReaction(base, patch) {
     return {
         enabled: patch.enabled ?? base.enabled,
@@ -98,6 +118,8 @@ function mergePatch(base, patch) {
         gameMode: typeof patch.gameMode === "boolean" ? patch.gameMode : base.gameMode,
         quiet: typeof patch.quiet === "boolean" ? patch.quiet : base.quiet,
         stealthDriver: typeof patch.stealthDriver === "boolean" ? patch.stealthDriver : base.stealthDriver,
+        dnsBypass: typeof patch.dnsBypass === "boolean" ? patch.dnsBypass : base.dnsBypass,
+        disabledCategories: patch.disabledCategories !== undefined ? normalizeDisabledCategories(patch.disabledCategories) : [...base.disabledCategories],
         healthTimeoutMs: clamp(patch.healthTimeoutMs ?? base.healthTimeoutMs, 1000, 30000),
         autoReaction: mergeAutoReaction(base.autoReaction, patch.autoReaction ?? {}),
     };
@@ -114,6 +136,8 @@ function normalizeSettings(value) {
         gameMode: record.gameMode === true,
         quiet: record.quiet === true,
         stealthDriver: typeof record["stealthDriver"] === "boolean" ? record["stealthDriver"] : undefined,
+        dnsBypass: typeof record["dnsBypass"] === "boolean" ? record["dnsBypass"] : undefined,
+        disabledCategories: Array.isArray(record["disabledCategories"]) ? normalizeDisabledCategories(record["disabledCategories"]) : undefined,
         healthTimeoutMs: typeof record["healthTimeoutMs"] === "number" ? record["healthTimeoutMs"] : undefined,
         autoReaction: {
             enabled: typeof auto["enabled"] === "boolean" ? auto["enabled"] : undefined,

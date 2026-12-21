@@ -66,6 +66,14 @@ const LIST_DEFINITIONS = [
         fileName: "list-popular.txt",
         userFileName: null,
     },
+    {
+        id: "ipset-telegram",
+        title: "Telegram (IP-подсети)",
+        description: "IP-подсети дата-центров Telegram (MTProto), обрабатываются профилем Telegram.",
+        kind: "ipset",
+        fileName: "ipset-telegram.txt",
+        userFileName: null,
+    },
 ];
 const AUTO_LIST_FILE_NAME = "list-auto.txt";
 const AUTO_LIST_HEADER = "# PhantomZaiq: автоматически добавленные домены (файл ведёт сетевой движок)\n";

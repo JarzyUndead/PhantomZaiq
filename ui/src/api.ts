@@ -21,7 +21,10 @@ export type Point = { at:string; engineRunning:boolean; passed:number; total:num
 export type Info = {isAdmin:boolean;engineReady:boolean;version:string;platform:string;isPackaged:boolean;engineDir:string;emergencyHotkey:string;portable:boolean};
 export type Period={days:number;count:number;total:number;passed:number;avgLatencyMs:number|null};
 export type EngineStatus={state:string;profileId?:string;profileName?:string;error?:string;startedAt?:string;uptimeMs?:number;driver:{filePresent:boolean;serviceState?:string};duplicatePids:number[]};
-export type SettingsData={presetId:string;minimizeToTray:boolean;closeToTray:boolean;autoStart:boolean;autoStartEngine:boolean;healthTimeoutMs:number};
+export type SettingsData={presetId:string;minimizeToTray:boolean;closeToTray:boolean;autoStart:boolean;autoStartEngine:boolean;dnsBypass:boolean;disabledCategories:string[];healthTimeoutMs:number};
+export type ServiceTarget={key:string;category:string;kind:"https"|"ping";url?:string;host?:string};
+export type TikTokState={phase:"off"|"starting"|"connected"|"error";enabled:boolean;country:string|null;countryName:string|null;latencyMs:number|null;poolSize:number;checked:number;error:string|null;updatedAt:string};
+export type ProfileTestReport={startedAt:string;finishedAt:string;cancelled:boolean;results:Score[]};
 export type Reaction={enabled:boolean;intervalMs:number;failureThreshold:number;action:"notify"|"restart"|"restart-and-notify";cooldownMs:number};
 export type ReactionState={settings:Reaction;running:boolean;lastCheckAt:string|null;consecutiveFailures:number;lastActionAt:string|null;lastAction:string|null};
 export type LogEntry={timestamp:string;level:string;stream:string;message:string};
@@ -47,12 +50,13 @@ type API = {
   settings:{get:()=>Promise<SettingsData>;save:(patch:Partial<SettingsData>)=>Promise<SettingsData>;onChange:(fn:(data:SettingsData)=>void)=>Off};
   autoReaction:{onAction:(fn:(message:string)=>void)=>Off;state:()=>Promise<ReactionState>;configure:(patch:Reaction)=>Promise<ReactionState>;checkNow:()=>Promise<Report>};
   process:{status:()=>Promise<EngineStatus>;cleanup:()=>Promise<{actions:string[];status:EngineStatus}>;onStatus:(fn:(status:EngineStatus)=>void)=>Off};
-  targets:{list:()=>Promise<{targets:unknown[]}>};
+  targets:{list:()=>Promise<{targets:ServiceTarget[]}>};
   logs:{list:(limit:number)=>Promise<{entries:LogEntry[]}>;clear:()=>Promise<void>;onEntry:(fn:(row:LogEntry)=>void)=>Off};
   profiles:{onTestProgress:(fn:(p:Progress)=>void)=>Off;list:()=>Promise<Profile[]>;
     clone:(id:string,name:string)=>Promise<Profile>;update:(id:string,patch:Omit<Profile,"id"|"builtin">)=>Promise<Profile>;
-    remove:(id:string)=>Promise<void>;cancelTest:()=>Promise<void>;
+    remove:(id:string)=>Promise<void>;cancelTest:()=>Promise<void>;lastTest:()=>Promise<ProfileTestReport|null>;
     test:(ids:string[],options:{timeoutMs:number;settleMs:number})=>Promise<{results:Score[];cancelled:boolean}>};
+  tiktok:{state:()=>Promise<TikTokState>;enable:()=>Promise<TikTokState>;disable:()=>Promise<TikTokState>;open:()=>Promise<TikTokState>;onState:(fn:(state:TikTokState)=>void)=>Off};
   presets:{list:()=>Promise<{presets:Preset[]}>};
   snapshots:{list:()=>Promise<Snapshot[]>;create:(label?:string)=>Promise<Snapshot>;remove:(id:string)=>Promise<void>;
     apply:(id:string)=>Promise<{restored:string[];missing:string[]}>};

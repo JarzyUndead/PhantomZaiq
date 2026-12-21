@@ -175,6 +175,18 @@
             "--payload=unknown",
             "--lua-desync=fake:blob=ACTIVE_GAME:repeats=8:badsum"
           ]
+        },
+        {
+          "name": "Telegram",
+          "args": [
+            "--name=Telegram",
+            "--filter-tcp=80,443",
+            "--ipset=runtime/lists/ipset-telegram.txt",
+            "--import=i",
+            "--out-range=-n4",
+            "--payload=all",
+            "--lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda:payload=all"
+          ]
         }
       ],
       "globalArgs": [
@@ -455,6 +467,18 @@
             "--payload=unknown",
             "--lua-desync=fake:blob=ACTIVE_GAME:repeats=8:badsum"
           ]
+        },
+        {
+          "name": "Telegram",
+          "args": [
+            "--name=Telegram",
+            "--filter-tcp=80,443",
+            "--ipset=runtime/lists/ipset-telegram.txt",
+            "--import=i",
+            "--out-range=-n4",
+            "--payload=all",
+            "--lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda:payload=all"
+          ]
         }
       ],
       "globalArgs": [
@@ -727,6 +751,18 @@
             "--payload=unknown",
             "--lua-desync=fake:blob=ACTIVE_GAME:repeats=8:badsum"
           ]
+        },
+        {
+          "name": "Telegram",
+          "args": [
+            "--name=Telegram",
+            "--filter-tcp=80,443",
+            "--ipset=runtime/lists/ipset-telegram.txt",
+            "--import=i",
+            "--out-range=-n4",
+            "--payload=all",
+            "--lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda:payload=all"
+          ]
         }
       ],
       "globalArgs": [
@@ -998,6 +1034,18 @@
             "--out-range=-n4",
             "--payload=unknown",
             "--lua-desync=fake:blob=ACTIVE_GAME:repeats=8:badsum"
+          ]
+        },
+        {
+          "name": "Telegram",
+          "args": [
+            "--name=Telegram",
+            "--filter-tcp=80,443",
+            "--ipset=runtime/lists/ipset-telegram.txt",
+            "--import=i",
+            "--out-range=-n4",
+            "--payload=all",
+            "--lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda:payload=all"
           ]
         }
       ],
@@ -1280,6 +1328,18 @@
             "--out-range=-n4",
             "--payload=unknown",
             "--lua-desync=fake:blob=ACTIVE_GAME:repeats=8:badsum"
+          ]
+        },
+        {
+          "name": "Telegram",
+          "args": [
+            "--name=Telegram",
+            "--filter-tcp=80,443",
+            "--ipset=runtime/lists/ipset-telegram.txt",
+            "--import=i",
+            "--out-range=-n4",
+            "--payload=all",
+            "--lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda:payload=all"
           ]
         }
       ],
@@ -1570,6 +1630,18 @@
             "--payload=unknown",
             "--lua-desync=fake:blob=ACTIVE_GAME:repeats=8:badsum"
           ]
+        },
+        {
+          "name": "Telegram",
+          "args": [
+            "--name=Telegram",
+            "--filter-tcp=80,443",
+            "--ipset=runtime/lists/ipset-telegram.txt",
+            "--import=i",
+            "--out-range=-n4",
+            "--payload=all",
+            "--lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda:payload=all"
+          ]
         }
       ],
       "globalArgs": [
@@ -1856,6 +1928,18 @@
             "--payload=unknown",
             "--lua-desync=fake:blob=ACTIVE_GAME:repeats=8:badsum"
           ]
+        },
+        {
+          "name": "Telegram",
+          "args": [
+            "--name=Telegram",
+            "--filter-tcp=80,443",
+            "--ipset=runtime/lists/ipset-telegram.txt",
+            "--import=i",
+            "--out-range=-n4",
+            "--payload=all",
+            "--lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda:payload=all"
+          ]
         }
       ],
       "globalArgs": [
@@ -2121,6 +2205,18 @@
             "--payload=unknown",
             "--lua-desync=fake:blob=ACTIVE_GAME:repeats=8:badsum"
           ]
+        },
+        {
+          "name": "Telegram",
+          "args": [
+            "--name=Telegram",
+            "--filter-tcp=80,443",
+            "--ipset=runtime/lists/ipset-telegram.txt",
+            "--import=i",
+            "--out-range=-n4",
+            "--payload=all",
+            "--lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda:payload=all"
+          ]
         }
       ],
       "globalArgs": [
@@ -2381,6 +2477,18 @@
             "--out-range=-n4",
             "--payload=unknown",
             "--lua-desync=fake:blob=ACTIVE_GAME:repeats=8:badsum"
+          ]
+        },
+        {
+          "name": "Telegram",
+          "args": [
+            "--name=Telegram",
+            "--filter-tcp=80,443",
+            "--ipset=runtime/lists/ipset-telegram.txt",
+            "--import=i",
+            "--out-range=-n4",
+            "--payload=all",
+            "--lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda:payload=all"
           ]
         }
       ],
@@ -2658,6 +2766,18 @@
             "--payload=unknown",
             "--lua-desync=fake:blob=ACTIVE_GAME:repeats=8:badsum"
           ]
+        },
+        {
+          "name": "Telegram",
+          "args": [
+            "--name=Telegram",
+            "--filter-tcp=80,443",
+            "--ipset=runtime/lists/ipset-telegram.txt",
+            "--import=i",
+            "--out-range=-n4",
+            "--payload=all",
+            "--lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda:payload=all"
+          ]
         }
       ],
       "globalArgs": [
@@ -2901,6 +3021,18 @@
             "--out-range=-n4",
             "--payload=unknown",
             "--lua-desync=fake:blob=ACTIVE_GAME:repeats=8:badsum"
+          ]
+        },
+        {
+          "name": "Telegram",
+          "args": [
+            "--name=Telegram",
+            "--filter-tcp=80,443",
+            "--ipset=runtime/lists/ipset-telegram.txt",
+            "--import=i",
+            "--out-range=-n4",
+            "--payload=all",
+            "--lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda:payload=all"
           ]
         }
       ],
@@ -3147,6 +3279,18 @@
             "--out-range=-n4",
             "--payload=unknown",
             "--lua-desync=fake:blob=ACTIVE_GAME:repeats=8:badsum"
+          ]
+        },
+        {
+          "name": "Telegram",
+          "args": [
+            "--name=Telegram",
+            "--filter-tcp=80,443",
+            "--ipset=runtime/lists/ipset-telegram.txt",
+            "--import=i",
+            "--out-range=-n4",
+            "--payload=all",
+            "--lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda:payload=all"
           ]
         }
       ],
@@ -3398,6 +3542,18 @@
             "--out-range=-n4",
             "--payload=unknown",
             "--lua-desync=fake:blob=ACTIVE_GAME:repeats=8:badsum"
+          ]
+        },
+        {
+          "name": "Telegram",
+          "args": [
+            "--name=Telegram",
+            "--filter-tcp=80,443",
+            "--ipset=runtime/lists/ipset-telegram.txt",
+            "--import=i",
+            "--out-range=-n4",
+            "--payload=all",
+            "--lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda:payload=all"
           ]
         }
       ],
@@ -3655,6 +3811,18 @@
             "--out-range=-n4",
             "--payload=unknown",
             "--lua-desync=fake:blob=ACTIVE_GAME:repeats=8:badsum"
+          ]
+        },
+        {
+          "name": "Telegram",
+          "args": [
+            "--name=Telegram",
+            "--filter-tcp=80,443",
+            "--ipset=runtime/lists/ipset-telegram.txt",
+            "--import=i",
+            "--out-range=-n4",
+            "--payload=all",
+            "--lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda:payload=all"
           ]
         }
       ],
@@ -3923,6 +4091,18 @@
             "--out-range=-n4",
             "--payload=unknown",
             "--lua-desync=fake:blob=ACTIVE_GAME:repeats=8:badsum"
+          ]
+        },
+        {
+          "name": "Telegram",
+          "args": [
+            "--name=Telegram",
+            "--filter-tcp=80,443",
+            "--ipset=runtime/lists/ipset-telegram.txt",
+            "--import=i",
+            "--out-range=-n4",
+            "--payload=all",
+            "--lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda:payload=all"
           ]
         }
       ],
@@ -4215,6 +4395,18 @@
             "--payload=unknown",
             "--lua-desync=fake:blob=ACTIVE_GAME:repeats=8:badsum"
           ]
+        },
+        {
+          "name": "Telegram",
+          "args": [
+            "--name=Telegram",
+            "--filter-tcp=80,443",
+            "--ipset=runtime/lists/ipset-telegram.txt",
+            "--import=i",
+            "--out-range=-n4",
+            "--payload=all",
+            "--lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda:payload=all"
+          ]
         }
       ],
       "globalArgs": [
@@ -4506,6 +4698,18 @@
             "--payload=unknown",
             "--lua-desync=fake:blob=ACTIVE_GAME:repeats=8:badsum"
           ]
+        },
+        {
+          "name": "Telegram",
+          "args": [
+            "--name=Telegram",
+            "--filter-tcp=80,443",
+            "--ipset=runtime/lists/ipset-telegram.txt",
+            "--import=i",
+            "--out-range=-n4",
+            "--payload=all",
+            "--lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda:payload=all"
+          ]
         }
       ],
       "globalArgs": [
@@ -4782,6 +4986,18 @@
             "--payload=unknown",
             "--lua-desync=fake:blob=ACTIVE_GAME:repeats=8:badsum"
           ]
+        },
+        {
+          "name": "Telegram",
+          "args": [
+            "--name=Telegram",
+            "--filter-tcp=80,443",
+            "--ipset=runtime/lists/ipset-telegram.txt",
+            "--import=i",
+            "--out-range=-n4",
+            "--payload=all",
+            "--lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda:payload=all"
+          ]
         }
       ],
       "globalArgs": [
@@ -5057,6 +5273,18 @@
             "--out-range=-n4",
             "--payload=unknown",
             "--lua-desync=fake:blob=ACTIVE_GAME:repeats=8:badsum"
+          ]
+        },
+        {
+          "name": "Telegram",
+          "args": [
+            "--name=Telegram",
+            "--filter-tcp=80,443",
+            "--ipset=runtime/lists/ipset-telegram.txt",
+            "--import=i",
+            "--out-range=-n4",
+            "--payload=all",
+            "--lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda:payload=all"
           ]
         }
       ],
@@ -5344,6 +5572,18 @@
             "--out-range=-n4",
             "--payload=unknown",
             "--lua-desync=fake:blob=ACTIVE_GAME:repeats=8:badsum"
+          ]
+        },
+        {
+          "name": "Telegram",
+          "args": [
+            "--name=Telegram",
+            "--filter-tcp=80,443",
+            "--ipset=runtime/lists/ipset-telegram.txt",
+            "--import=i",
+            "--out-range=-n4",
+            "--payload=all",
+            "--lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda:payload=all"
           ]
         }
       ],
@@ -5634,6 +5874,18 @@
             "--payload=unknown",
             "--lua-desync=fake:blob=ACTIVE_GAME:repeats=8:badsum"
           ]
+        },
+        {
+          "name": "Telegram",
+          "args": [
+            "--name=Telegram",
+            "--filter-tcp=80,443",
+            "--ipset=runtime/lists/ipset-telegram.txt",
+            "--import=i",
+            "--out-range=-n4",
+            "--payload=all",
+            "--lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda:payload=all"
+          ]
         }
       ],
       "globalArgs": [
@@ -5910,6 +6162,18 @@
             "--payload=unknown",
             "--lua-desync=fake:blob=ACTIVE_GAME:repeats=8:badsum"
           ]
+        },
+        {
+          "name": "Telegram",
+          "args": [
+            "--name=Telegram",
+            "--filter-tcp=80,443",
+            "--ipset=runtime/lists/ipset-telegram.txt",
+            "--import=i",
+            "--out-range=-n4",
+            "--payload=all",
+            "--lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda:payload=all"
+          ]
         }
       ],
       "globalArgs": [
@@ -6173,6 +6437,18 @@
             "--payload=unknown",
             "--lua-desync=fake:blob=ACTIVE_GAME:repeats=8:badsum"
           ]
+        },
+        {
+          "name": "Telegram",
+          "args": [
+            "--name=Telegram",
+            "--filter-tcp=80,443",
+            "--ipset=runtime/lists/ipset-telegram.txt",
+            "--import=i",
+            "--out-range=-n4",
+            "--payload=all",
+            "--lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda:payload=all"
+          ]
         }
       ],
       "globalArgs": [
@@ -6434,6 +6710,18 @@
             "--payload=unknown",
             "--lua-desync=fake:blob=ACTIVE_GAME:repeats=8:badsum"
           ]
+        },
+        {
+          "name": "Telegram",
+          "args": [
+            "--name=Telegram",
+            "--filter-tcp=80,443",
+            "--ipset=runtime/lists/ipset-telegram.txt",
+            "--import=i",
+            "--out-range=-n4",
+            "--payload=all",
+            "--lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda:payload=all"
+          ]
         }
       ],
       "globalArgs": [
@@ -6688,6 +6976,18 @@
             "--out-range=-n4",
             "--payload=unknown",
             "--lua-desync=fake:blob=ACTIVE_GAME:repeats=8:badsum"
+          ]
+        },
+        {
+          "name": "Telegram",
+          "args": [
+            "--name=Telegram",
+            "--filter-tcp=80,443",
+            "--ipset=runtime/lists/ipset-telegram.txt",
+            "--import=i",
+            "--out-range=-n4",
+            "--payload=all",
+            "--lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda:payload=all"
           ]
         }
       ],

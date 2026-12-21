@@ -10,7 +10,7 @@ test.beforeEach(async({page})=>{
     localStorage.setItem("zaiq.onboarding.done.v1","1");
     const categories=["YouTube","Discord","Telegram","Steam","Другие"].map(name=>({name,total:4,passed:4}));
     const status={state:"running",driver:{filePresent:true},duplicatePids:[],profileName:"Автоматический",startedAt:new Date(Date.now()-7432000).toISOString()};
-    const settings={presetId:"1",closeToTray:true,autoStart:false,autoStartEngine:false,minimizeToTray:false,healthTimeoutMs:4000};
+    const settings={presetId:"1",closeToTray:true,autoStart:false,autoStartEngine:false,minimizeToTray:false,stealthDriver:false,dnsBypass:true,disabledCategories:[],healthTimeoutMs:4000};
     const reaction={settings:{enabled:false,action:"notify",intervalMs:60000,cooldownMs:300000,failureThreshold:3},running:false,consecutiveFailures:0};
     const profiles=[{name:"Автоматический",builtin:true,id:"1",basePresetId:"1",enabledProfiles:["Base"],description:"Основной профиль"}];
     const snapshots=[];
@@ -22,6 +22,12 @@ test.beforeEach(async({page})=>{
     window.zaiqAPI=new Proxy({}, {get:(_,group)=>new Proxy({}, {get:(_,key)=>key.startsWith("on")?()=>()=>{}:async(arg,second)=>{
       if(key==="get")return group==="desktop"?prefs:settings;
       if(key==="save")return Object.assign(group==="desktop"?prefs:settings,arg);
+      if(group==="tiktok"){
+        const off={phase:"off",enabled:false,country:null,countryName:null,latencyMs:null,poolSize:0,checked:0,error:null,updatedAt:new Date().toISOString()};
+        if(key==="state"||key==="disable")return off;
+        if(key==="enable"||key==="open")return {phase:"connected",enabled:true,country:"DE",countryName:"Германия",latencyMs:120,poolSize:2,checked:12,error:null,updatedAt:new Date().toISOString()};
+      }
+      if(group==="profiles"&&key==="lastTest")return null;
       if(group==="desktop"){
         if(key==="outages")return {mode:"off",last:null,current:null,history:[]};
         if(key==="families")return [4,6].map(family=>({family,host:"example.com",stage:family===4?"http":"timeout",code:200,ms:100}));
@@ -102,6 +108,31 @@ test("unreachable Instagram IP is explained",async({page})=>{
   await expect(page.locator(".comparison td").nth(1)).toHaveText("IP недоступен");
   await page.locator(".comparison button").click();
   await expect(page.locator(".comparison button")).toHaveText("Сравнить доступность");
+});
+test("service visibility, DNS bypass and TikTok controls",async({page})=>{
+  const card=page.locator(".tiktok-card");
+  await expect(card).toContainText("Обход TikTok через локальный Xray");
+  await card.getByText("Включить TikTok").click();
+  await expect(card).toContainText("Подключено: Германия");
+  await card.getByText("Выключить",{exact:true}).click();
+  await expect(card).toContainText("Обход TikTok через локальный Xray");
+  await page.locator(".pz-dash-services").getByText("Настроить",{exact:true}).click();
+  const modal=page.locator(".svc-modal");
+  await expect(modal).toContainText("Сервисы на главной");
+  await modal.getByLabel("Discord: включён").uncheck();
+  await expect.poll(async()=>page.evaluate(async()=>(await window.zaiqAPI.settings.get()).disabledCategories)).toContain("discord");
+  await modal.getByText("Готово",{exact:true}).click();
+  await expect(modal).toHaveCount(0);
+  const main=page.locator("main");
+  await page.locator("aside nav").getByText("Система").click();
+  await main.getByText("Настройки",{exact:true}).click();
+  const dns=main.getByLabel("Обходить DNS-подмену через DoH/NRPT");
+  await expect(dns).toBeChecked();
+  await expect(main.getByLabel("Discord: выключен")).toBeVisible();
+  await dns.uncheck();
+  await main.getByText("Сохранить настройки").click();
+  await expect(main.locator("output")).toHaveText("Настройки сохранены");
+  expect(await page.evaluate(async()=>(await window.zaiqAPI.settings.get()).dnsBypass)).toBe(false);
 });
 test("connection monitoring is opt-in and IP families are distinguished",async({page})=>{
   await page.locator("aside nav").getByText("Сеть").click();

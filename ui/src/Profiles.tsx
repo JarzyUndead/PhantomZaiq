@@ -27,6 +27,9 @@ export default function Profiles({paused}:{paused:boolean}){
   }
   useEffect(()=>{
     void run(()=>reload(engine.settings?.presetId));
+    api.profiles.lastTest().then(report=>{
+      if(report&&Array.isArray(report.results)&&report.results.length)setScores([...report.results].sort((a,b)=>b.score-a.score||a.durationMs-b.durationMs));
+    }).catch(()=>{});
     return api.profiles.onTestProgress(setProgress);
   },[]);
   const test=()=>run(async()=>{

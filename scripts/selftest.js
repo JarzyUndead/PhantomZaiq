@@ -585,6 +585,197 @@ assert(fs.readFileSync(autoPath, "utf8").includes("blocked.example"), "ensureUse
   assert(licenseText.includes("JarzyUndead"));
   assert(licenseText.includes("Andrey Morozov (andmz)"));
 
+  // 11. Возможности Zaiq 0.7.1: маршрутизация сервисов, DNS-обход, TikTok, отчёты автоподбора
+  const { writeActiveLists, filterDisabledStrategyBlocks, rewriteActiveListArg, loadServiceDomainMap, collectDisabledRoots } = require(path.join(SRC, "services", "serviceRouting.js"));
+  const { isIpLiteral, isPoisonedAddress } = require(path.join(SRC, "services", "dohResolver.js"));
+  const { DnsBypass } = require(path.join(SRC, "services", "dnsBypass.js"));
+  const { HealthCheck } = require(path.join(SRC, "services", "healthCheck.js"));
+  assert.strictEqual(typeof DnsBypass, "function", "DnsBypass должен экспортироваться");
+  assert.strictEqual(typeof HealthCheck, "function", "HealthCheck должен экспортироваться");
+  for (const name of ["dohResolver.js", "dnsBypass.js", "healthCheck.js"]) {
+    const src = fs.readFileSync(path.join(SRC, "services", name), "utf8");
+    assert(src.includes("DOH_PROVIDER_PRIORITY = [1, 0, 2]"), `${name}: AdGuard DoH должен иметь приоритет над Cloudflare/Google`);
+    assert(src.includes("hosts write failed") || name !== "dnsBypass.js", "dnsBypass.js: нет повторов записи hosts");
+  }
+  const { StrategyTestStore } = require(path.join(SRC, "services", "strategyTestStore.js"));
+  const { TikTokBypass } = require(path.join(SRC, "services", "tiktokBypass.js"));
+  assert.strictEqual(isIpLiteral("1.1.1.1"), true);
+  assert.strictEqual(isPoisonedAddress("127.0.0.1"), true);
+  assert.strictEqual(isPoisonedAddress("8.8.8.8"), false);
+  assert(fs.existsSync(path.join(resources, "config", "dns-bypass.json")), "нет config/dns-bypass.json");
+  assert(fs.existsSync(path.join(resources, "config", "service-domains.json")), "нет config/service-domains.json");
+  assert(fs.existsSync(path.join(resources, "runtime", "bin", "xray.exe")), "нет runtime/bin/xray.exe");
+  assert(fs.existsSync(path.join(resources, "runtime", "bin", "XRAY-LICENSE.txt")), "нет лицензии Xray");
+  const targetsNew = JSON.parse(fs.readFileSync(path.join(resources, "config", "targets.json"), "utf8"));
+  assert(targetsNew.targets.length >= 60, "в targets.json должно быть не меньше 60 целей");
+  assert(targetsNew.targets.some((t) => t.category === "instagram"), "нет целей Instagram");
+  assert(targetsNew.targets.some((t) => t.category === "steam"), "нет целей Steam");
+  const tmp2 = fs.mkdtempSync(path.join(os.tmpdir(), "zaiq-new-"));
+  try {
+    fs.cpSync(path.join(resources, "config"), path.join(tmp2, "config"), { recursive: true });
+    fs.cpSync(path.join(resources, "runtime", "lists"), path.join(tmp2, "runtime", "lists"), { recursive: true });
+    fs.mkdirSync(path.join(tmp2, "core"), { recursive: true });
+    const all = writeActiveLists(tmp2, []);
+    assert.strictEqual(all.mainEntries, 220, "база list-main должна содержать 220 доменов");
+    assert.strictEqual(all.googleEntries, 22);
+    const off = writeActiveLists(tmp2, ["instagram"]);
+    assert(off.mainEntries < all.mainEntries, "выключение Instagram должно уменьшать активный список");
+    const activeMain = fs.readFileSync(path.join(tmp2, "runtime", "lists", "list-main-active.txt"), "utf8");
+    assert(!/^instagram\.com$/m.test(activeMain), "instagram.com должен исключаться из активного списка");
+    assert(/^discord\.com$/m.test(activeMain), "discord.com должен оставаться в активном списке");
+    assert.strictEqual(rewriteActiveListArg("--hostlist=runtime/lists/list-main.txt"), "--hostlist=runtime/lists/list-main-active.txt");
+    assert.strictEqual(rewriteActiveListArg("--hostlist=runtime/lists/list-google.txt"), "--hostlist=runtime/lists/list-google-active.txt");
+    assert.strictEqual(rewriteActiveListArg("--hostlist=runtime/lists/list-popular.txt"), "--hostlist=runtime/lists/list-popular.txt");
+    const blocks = ["--name=Telegram", "--filter-tcp=443", "--new", "--name=Domain TLS", "--filter-tcp=443"];
+    assert.deepStrictEqual(filterDisabledStrategyBlocks(blocks, ["telegram"]), ["--name=Domain TLS", "--filter-tcp=443"]);
+    const roots = collectDisabledRoots(loadServiceDomainMap(tmp2), ["instagram"]);
+    assert(roots.includes("instagram.com") && roots.includes("cdninstagram.com"));
+    const hb = JSON.parse(fs.readFileSync(path.join(tmp2, "config", "dns-bypass.json"), "utf8"));
+    hb.domains = []; hb.nrptSuffixes = []; hb.nrptServers = []; hb.overrides = { "t.me": ["149.154.167.220"] };
+    fs.writeFileSync(path.join(tmp2, "config", "dns-bypass.json"), JSON.stringify(hb), "utf8");
+    const hosts = path.join(tmp2, "hosts");
+    fs.writeFileSync(hosts, "127.0.0.1 localhost\r\n", "latin1");
+    const dnsLogs = [];
+    const dns = new DnsBypass({ projectRoot: tmp2, hostsPath: hosts, isEnabled: () => true, getDisabledCategories: () => [], onLog: (level, message) => dnsLogs.push(`${level}: ${message}`) });
+    await dns.load();
+    assert.strictEqual(dns.getOverrideAddress("t.me"), "149.154.167.220");
+    await dns.apply();
+    const hostsApplied = fs.readFileSync(hosts, "utf8");
+    assert(hostsApplied.includes("# >>> Zaiq DNS bypass (DoH) >>>") && hostsApplied.includes("149.154.167.220 t.me"), "hosts должен получить временный блок DNS-обхода");
+    assert(dnsLogs.some((line) => line.includes("DNS-обход: применено")));
+    await dns.restore();
+    assert.strictEqual(fs.readFileSync(hosts, "utf8"), "127.0.0.1 localhost\r\n");
+    const testStore = new StrategyTestStore({ projectRoot: tmp2, onLog() {} });
+    await testStore.load();
+    assert.strictEqual(testStore.latest(), null);
+    await testStore.save({ startedAt: "2026-12-21T00:00:00.000Z", finishedAt: "2026-12-21T00:00:01.000Z", cancelled: false, results: [{ profileId: "auto", profileName: "Авто-обход", passed: 18, failed: 0, total: 18, durationMs: 1000, score: 100, error: null }] });
+    const testStore2 = new StrategyTestStore({ projectRoot: tmp2, onLog() {} });
+    await testStore2.load();
+    assert.strictEqual(testStore2.latest().results[0].profileId, "auto");
+    const tiktok = new TikTokBypass({ projectRoot: tmp2, onLog() {}, onState() {} });
+    await tiktok.init();
+    assert.strictEqual(tiktok.getState().phase, "off");
+    assert.strictEqual(tiktok.shouldAutoStart(), false);
+    tiktok.shutdownSync();
+
+    // 11b. Динамический DNS-обход: домены, найденные авто-обходом, сохраняются и попадают в hosts
+    const dnsDyn = new DnsBypass({ projectRoot: tmp2, hostsPath: hosts, isEnabled: () => true, getDisabledCategories: () => [], resolveDoh: async (name) => name === "dyn.example" ? ["198.51.100.10"] : [], onLog: () => {} });
+    await dnsDyn.load();
+    assert.deepStrictEqual(await dnsDyn.addDynamicDomains(["dyn.example", "dyn.example", "bad host"]), ["dyn.example"]);
+    assert.deepStrictEqual(await dnsDyn.addDynamicDomains(["dyn.example"]), []);
+    await dnsDyn.apply();
+    assert(fs.readFileSync(hosts, "utf8").includes("198.51.100.10 dyn.example"), "динамический домен должен попасть в hosts");
+    assert.strictEqual(dnsDyn.getHostAddress("dyn.example"), "198.51.100.10");
+    await dnsDyn.restore();
+    assert.strictEqual(fs.readFileSync(hosts, "utf8"), "127.0.0.1 localhost\r\n");
+    const dnsDyn2 = new DnsBypass({ projectRoot: tmp2, hostsPath: hosts, isEnabled: () => true, getDisabledCategories: () => ["instagram"], resolveDoh: async () => ["198.51.100.11"], onLog: () => {} });
+    await dnsDyn2.load();
+    assert(dnsDyn2.getDynamicDomains().includes("dyn.example"), "динамический домен должен сохраняться между запусками");
+    assert.deepStrictEqual(await dnsDyn2.addDynamicDomains(["cdninstagram.com"]), [], "домены выключенных сервисов не добавляются в DNS-обход");
+    await dnsDyn2.apply();
+    assert(fs.readFileSync(hosts, "utf8").includes("198.51.100.11 dyn.example"));
+    await dnsDyn2.restore();
+  } finally { fs.rmSync(tmp2, { recursive: true, force: true }); }
+
+  // 12. Быстрый авто-обход: DNS-first, тихий перебор (до 3 кандидатов), ранжирование и память сервисов
+  const tmp3 = fs.mkdtempSync(path.join(os.tmpdir(), "zaiq-fast-"));
+  try {
+    fs.mkdirSync(path.join(tmp3, "runtime", "lists"), { recursive: true });
+    fs.mkdirSync(path.join(tmp3, "core"), { recursive: true });
+    const auto3 = path.join(tmp3, "runtime", "lists", "list-auto.txt");
+    fs.writeFileSync(auto3, "# header\n", "utf8");
+    const profilesFast = { list: async () => ["auto", "origin", "nimbus", "cascade", "stealth-2", "stealth-3"].map((id) => ({ id, name: id, builtin: true })) };
+    let state3 = { state: "running", profileId: "auto", profileName: "auto" };
+    let okProfile3 = null;
+    let dnsFixed = false;
+    const restartLog = [];
+    const holdCalls = [];
+    const tuningDuringStart = [];
+    let emitCount = 0;
+    const pm3 = {
+      getStatus: async () => ({ ...state3 }),
+      start: async (id) => { tuningDuringStart.push(bypassFast.isTuning()); restartLog.push(id); state3 = { state: "running", profileId: id, profileName: id }; return { ...state3 }; },
+      setHoldCleanup: (value) => holdCalls.push(value),
+      emitStatus: () => { emitCount += 1; },
+      stop: async () => { state3 = { state: "stopped" }; return { ...state3 }; },
+    };
+    const dynamicAdded = [];
+    let refreshCount = 0;
+    const fakeDnsBypass = {
+      getHostAddress: () => null,
+      getDynamicDomains: () => [...dynamicAdded],
+      addDynamicDomains: async (hosts) => { for (const h of hosts) if (!dynamicAdded.includes(h)) dynamicAdded.push(h); return [...hosts]; },
+      isApplied: () => true,
+      refresh: async () => { refreshCount += 1; },
+      apply: async () => { refreshCount += 1; },
+    };
+    const logsFast = [];
+    const healthFast = { checkSite: async (host) => host === "dns.example" ? { status: dnsFixed ? "ok" : "timeout", error: dnsFixed ? null : "timeout" } : { status: state3.profileId === okProfile3 ? "ok" : "fail", error: state3.profileId === okProfile3 ? null : "timeout" } };
+    const bypassFast = new AutoBypass({
+      projectRoot: tmp3, processManager: pm3, profiles: profilesFast, healthCheck: healthFast,
+      tcpReachable: async (host) => host === "dns.example" ? { reachable: false, dnsError: false, ips: ["203.0.113.99"], open: [] } : { reachable: true, dnsError: false, ips: ["203.0.113.10"], open: ["203.0.113.10"] },
+      dnsBypass: fakeDnsBypass, dnsBypassEnabled: () => true,
+      resolveDoh: async (host) => host === "dns.example" ? ["198.51.100.20"] : [],
+      checkIps: async (ips) => [...ips],
+      categoryForHost: (host) => host.endsWith("instagram.com") ? "instagram" : null,
+      getRankedProfileIds: () => ["stealth-3", "cascade"],
+      onLog: (level, msg) => logsFast.push(`${level}: ${msg}`),
+      options: { startDelayMs: 5, settleMs: 5, probeTimeoutMs: 5, pollIntervalMs: 5, dnsFixWaitMs: 5, deferWhileGaming: false },
+    });
+    const waitIdle = async () => { for (let i = 0; i < 60; i += 1) { if (!bypassFast.getState().processing && bypassFast.getState().queued.length === 0) return; await new Promise((r) => setTimeout(r, 10)); } };
+    await bypassFast.tick();
+    // 12a. DNS-first: движок не перезапускается, домен уходит в динамический DNS-обход
+    const origAdd = fakeDnsBypass.addDynamicDomains;
+    fakeDnsBypass.addDynamicDomains = async (hosts) => { const added = await origAdd(hosts); dnsFixed = true; return added; };
+    fs.appendFileSync(auto3, "dns.example\n", "utf8");
+    await bypassFast.tick();
+    await new Promise((r) => setTimeout(r, 120));
+    assert.deepStrictEqual(restartLog, [], "DNS-first не должен перезапускать движок");
+    assert.deepStrictEqual(dynamicAdded, ["dns.example"]);
+    assert(refreshCount >= 1, "DNS-обход должен обновиться");
+    assert.strictEqual(bypassFast.getState().outcomes["dns.example"].dnsFix, true);
+    assert(logsFast.some((line) => line.includes("DNS-обход") && line.includes("198.51.100.20")));
+    // 12b. Тихий перебор: ranked-порядок, до 3 кандидатов, isTuning/holdCleanup, память сервиса
+    okProfile3 = "cascade";
+    fs.appendFileSync(auto3, "www.instagram.com\n", "utf8");
+    await bypassFast.tick();
+    await waitIdle();
+    assert.deepStrictEqual(restartLog, ["stealth-3", "cascade"], `ранжированный перебор должен идти [stealth-3, cascade], получено ${JSON.stringify(restartLog)}`);
+    assert.deepStrictEqual(tuningDuringStart, [true, true], "на время перебора isTuning должен быть true");
+    assert.deepStrictEqual(holdCalls, [true, false], "holdCleanup должен удерживаться на время перебора");
+    assert(emitCount >= 1, "после перебора статус должен быть отправлен один раз");
+    assert.strictEqual(bypassFast.isTuning(), false);
+    assert.strictEqual(bypassFast.getState().outcomes["www.instagram.com"].profileId, "cascade");
+    await new Promise((r) => setTimeout(r, 20));
+    const savedFast = JSON.parse(fs.readFileSync(path.join(tmp3, "core", "auto-bypass.json"), "utf8"));
+    assert.strictEqual(savedFast.services.instagram.profileId, "cascade");
+    // 12c. Второй домен того же сервиса сразу пробует сохранённый профиль
+    restartLog.length = 0; tuningDuringStart.length = 0; holdCalls.length = 0;
+    state3 = { state: "running", profileId: "auto", profileName: "auto" };
+    fs.appendFileSync(auto3, "i.instagram.com\n", "utf8");
+    await bypassFast.tick();
+    await waitIdle();
+    assert.deepStrictEqual(restartLog, ["cascade"], `для сервиса должен сразу использоваться сохранённый профиль, получено ${JSON.stringify(restartLog)}`);
+    // 12d. Другой домен: первый кандидат из рейтинга последнего теста
+    restartLog.length = 0; okProfile3 = "stealth-3";
+    state3 = { state: "running", profileId: "auto", profileName: "auto" };
+    fs.appendFileSync(auto3, "other.example\n", "utf8");
+    await bypassFast.tick();
+    await waitIdle();
+    assert.deepStrictEqual(restartLog, ["stealth-3"], `ranked-профиль должен пробоваться первым, получено ${JSON.stringify(restartLog)}`);
+    // 12e. Ничего не подошло: не больше 3 кандидатов и возврат исходного профиля
+    restartLog.length = 0; tuningDuringStart.length = 0; holdCalls.length = 0; okProfile3 = "none";
+    state3 = { state: "running", profileId: "auto", profileName: "auto" };
+    fs.appendFileSync(auto3, "bad.example\n", "utf8");
+    await bypassFast.tick();
+    await waitIdle();
+    assert.deepStrictEqual(restartLog, ["stealth-3", "cascade", "origin", "auto"], `должно быть не больше 3 кандидатов и возврат, получено ${JSON.stringify(restartLog)}`);
+    assert.deepStrictEqual(holdCalls, [true, false]);
+    assert.strictEqual(bypassFast.isTuning(), false);
+    assert.strictEqual(bypassFast.getState().outcomes["bad.example"].failed, true);
+    bypassFast.stop();
+  } finally { fs.rmSync(tmp3, { recursive: true, force: true }); }
+
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log("SELFTEST OK");
 })().catch((error) => {

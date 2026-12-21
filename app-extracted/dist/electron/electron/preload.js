@@ -98,7 +98,15 @@ const api = {
         remove: (id) => invoke(ipcChannels_1.IpcChannels.profilesRemove, id),
         test: (profileIds, options) => invoke(ipcChannels_1.IpcChannels.profilesTest, profileIds, options),
         cancelTest: () => invoke(ipcChannels_1.IpcChannels.profilesTestCancel),
+        lastTest: () => invoke(ipcChannels_1.IpcChannels.profilesTestLast),
         onTestProgress: (callback) => subscribe(ipcChannels_1.IpcChannels.profilesTestProgress, callback),
+    },
+    tiktok: {
+        state: () => invoke(ipcChannels_1.IpcChannels.tiktokState),
+        enable: () => invoke(ipcChannels_1.IpcChannels.tiktokEnable),
+        disable: () => invoke(ipcChannels_1.IpcChannels.tiktokDisable),
+        open: () => invoke(ipcChannels_1.IpcChannels.tiktokOpen),
+        onState: (callback) => subscribe(ipcChannels_1.IpcChannels.tiktokStateEvent, callback),
     },
     logs: {
         list: (limit) => invoke(ipcChannels_1.IpcChannels.logsList, limit),

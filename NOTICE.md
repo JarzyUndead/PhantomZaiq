@@ -22,6 +22,11 @@ PhantomZaiq создан на базе оригинального Zaiq с сох
 - **zapret2 / nfqws2 v1.0.9** — https://github.com/bol-van/zapret2 (в сборке: `resources/runtime/bin/zaiq-engine.exe`, переименованный `winws2.exe`; Lua-скрипты `resources/runtime/lua/`)
 - **WinDivert** — https://reqrypt.org/windivert.html (в сборке: `WinDivert.dll`, `WinDivert64.sys`)
 - **Cygwin1.dll** — Red Hat / Cygwin (в составе Windows-сборки zapret2)
+- **Xray-core** — © XTLS, лицензия MPL-2.0 (https://github.com/XTLS/Xray-core); бинарный файл `resources/runtime/bin/xray.exe`, текст лицензии — [`resources/runtime/bin/XRAY-LICENSE.txt`](resources/runtime/bin/XRAY-LICENSE.txt). Используется для TikTok-обхода (локальный прокси и PAC только для доменов TikTok).
+
+## Благодарности оригинальному Zaiq
+
+PhantomZaiq 3.1.0 включает возможности, впервые реализованные в оригинальном Zaiq 0.7.1 (автор — Andrey Morozov / andmz): DNS-обход DoH/NRPT, карту сервисов и их выключение, TikTok-обход через Xray, быстрый автоподбор и сохранение отчётов, расширенные списки и цели проверки. Реализация перенесена в архитектуру PhantomZaiq и доработана (например, DNS-обход опрашивает несколько DoH-провайдеров и выбирает TCP-доступные IP).
 
 ## Прочие компоненты
 

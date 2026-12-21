@@ -62,7 +62,7 @@ export default function Reference({page,navigate}:{page:"help"|"about";navigate:
         <div className="pz-btn-row">
           <button className="pz-btn" onClick={()=>api.app.openFolder("project").catch(error)}>{t("Папка приложения","Application folder")}</button>
           <button className="pz-btn" onClick={()=>api.app.openExternal(github).catch(error)}>GitHub · JarzyUndead</button>
-          <button className="pz-btn" onClick={()=>api.app.openExternal("https://github.com/zaibat228").catch(error)}>GitHub · Zaiq</button>
+          <button className="pz-btn" onClick={()=>api.app.openExternal("https://github.com/zaibat228/Zaiq").catch(error)}>GitHub · Zaiq</button>
         </div>
       </section>
       <section className="pz-panel">

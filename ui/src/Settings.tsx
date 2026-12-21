@@ -2,12 +2,15 @@ import {useEffect,useState} from "react";
 import {api,type Info,type SettingsData,type ReactionState,type Reaction} from "./api";
 import {useEngine} from "pz-legacy";
 import {t} from "./language";
+import {ServiceVisibilityGrid} from "./ServiceVisibility";
+import {categoriesFromTargets,type ServiceCategoryVisual} from "./services";
 
 const switches=[
   ["minimizeToTray",t("Сворачивать в трей","Minimize to tray")],
   ["closeToTray",t("Закрывать в трей","Close to tray")],
   ["autoStart",t("Запускать вместе с Windows","Start with Windows")],
-  ["autoStartEngine",t("Включать движок при запуске","Start engine on launch")]
+  ["autoStartEngine",t("Включать движок при запуске","Start engine on launch")],
+  ["dnsBypass",t("Обходить DNS-подмену через DoH/NRPT","Bypass DNS spoofing via DoH/NRPT")]
 ] as const;
 const time=(value:string|null)=>value?new Date(value).toLocaleString():"—";
 
@@ -16,7 +19,8 @@ export default function Settings({paused}:{paused:boolean}){
   const [base,setBase]=useState<SettingsData>(),[patch,setPatch]=useState<Partial<SettingsData>>({});
   const [state,setState]=useState<ReactionState>(),[changes,setChanges]=useState<Partial<Reaction>>({});
   const [info,setInfo]=useState<Info>(),[busy,setBusy]=useState(false),[message,setMessage]=useState("");
-  const draft=base&&{...base,...patch}, reaction=state&&{...state.settings,...changes};
+  const [categories,setCategories]=useState<ServiceCategoryVisual[]>(()=>categoriesFromTargets([]));
+  const draft=base&&{...base,...patch,disabledCategories:patch.disabledCategories??base.disabledCategories??[]}, reaction=state&&{...state.settings,...changes};
   const changed=Object.keys(patch).length>0, reactionChanged=Object.keys(changes).length>0;
   async function run(task:()=>Promise<string>){
     setBusy(true);setMessage("");
@@ -27,8 +31,8 @@ export default function Settings({paused}:{paused:boolean}){
     const refresh=()=>api.autoReaction.state().then(setState).catch(e=>setMessage(String(e)));
     const stop=api.autoReaction.onAction(refresh);
     void run(async()=>{
-      const [s,r,i]=await Promise.all([api.settings.get(),api.autoReaction.state(),api.app.info()]);
-      setBase(s);setState(r);setInfo(i);return "";
+      const [s,r,i,tg]=await Promise.all([api.settings.get(),api.autoReaction.state(),api.app.info(),api.targets.list()]);
+      setBase(s);setState(r);setInfo(i);setCategories(categoriesFromTargets(tg?.targets));return "";
     });
     return ()=>{off();stop()};
   },[]);
@@ -42,8 +46,12 @@ export default function Settings({paused}:{paused:boolean}){
       <label>{t("Профиль запуска","Startup profile")}<select disabled={busy||paused} value={draft.presetId} onChange={e=>setPatch({...patch,presetId:e.target.value})}>
         {profiles.map(p=><option value={p.id} key={p.id}>{p.name}</option>)}
       </select></label>
-      {switches.map(([key,title])=><label key={key}>{title}<input type="checkbox" checked={draft[key]} disabled={busy||key==="autoStart"&&info?.portable} onChange={e=>setPatch({...patch,[key]:e.target.checked})}/></label>)}
+      {switches.map(([key,title])=><label key={key}>{title}<input type="checkbox" checked={!!draft[key]} disabled={busy||key==="autoStart"&&info?.portable} onChange={e=>setPatch({...patch,[key]:e.target.checked})}/></label>)}
+      <small>{t("DNS-обход (DoH/NRPT): пока движок запущен, для доменов из config/dns-bypass.json (Instagram, Facebook, Threads, X, TikTok, Steam, Twitch, Epic, Riot, мессенджеры, соцсети и рабочие сервисы) в hosts временно подставляются рабочие IP из Cloudflare DoH и добавляются правила NRPT. При остановке движка всё откатывается.","DNS bypass (DoH/NRPT): while the engine runs, working IPs from Cloudflare DoH are temporarily added to hosts for domains from config/dns-bypass.json together with NRPT rules. Everything is rolled back when the engine stops.")}</small>
       <label>{t("Тайм-аут проверки, с","Check timeout, s")}<input type="number" disabled={busy} required min={1} max={30} step={0.001} value={draft.healthTimeoutMs/1000} onChange={e=>setPatch({...patch,healthTimeoutMs:Math.round(+e.target.value*1000)})}/></label>
+      <h2>{t("Сервисы на главной","Services on the home page")}</h2>
+      <small>{t("Выключенные сервисы скрыты из проверок, истории, авто-реакции и автоподбора, а их трафик идёт напрямую — без движка и DNS-обхода. При запущенном движке он перезапустится.","Disabled services are hidden from checks, history, automatic response and autopick; their traffic goes directly, without the engine and DNS bypass. A running engine restarts automatically.")}</small>
+      <ServiceVisibilityGrid categories={categories} disabled={draft.disabledCategories} onChange={next=>setPatch({...patch,disabledCategories:next})} busy={busy}/>
       <button className="pz-btn primary" disabled={busy||!changed}>{t("Сохранить настройки","Save settings")}</button>
     </form>}
     {reaction&&state&&<form className="pz-panel" onSubmit={e=>{
