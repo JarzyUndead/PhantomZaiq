@@ -1,0 +1,16 @@
+# GitHub Linguist: статистика языков репозитория (вкладка Languages)
+#
+# Основной код Electron-части лежит в app-extracted/dist/ — по умолчанию GitHub
+# считает любые каталоги dist сторонними (vendor.yml: "(^|/)dist/") и исключает
+# их из статистики. Возвращаем код приложения в подсчёт.
+app-extracted/dist/electron/** -linguist-vendored
+# Собранный минифицированный классический рендерер — это generated-код.
+app-extracted/dist/renderer/assets/** linguist-generated
+# Сторонние Lua-скрипты zapret2 (не код PhantomZaiq).
+resources/runtime/lua/** linguist-vendored
+# Служебные скрипты сборки, тестов, установщика и роутера не считаем языками приложения.
+scripts/** -linguist-detectable
+installer/** -linguist-detectable
+router/** -linguist-detectable
+# Документация не участвует в статистике.
+docs/** linguist-documentation
