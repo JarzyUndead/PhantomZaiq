@@ -207,7 +207,12 @@ module.exports = async function testWorkspace() {
     await assert.rejects(ProcessManager.prototype.start.call(processManager,"auto"),/Играю/);
     workspace.register({handle:(id,fn)=>handlers[id]=fn},{store,processManager});
     const preload = await fs.readFile(path.join(base,"preload.js"),"utf8");
-    for (const name of Object.keys(handlers)) assert.ok(preload.includes(`invoke("${name}")`));
+    for (const name of Object.keys(handlers)) {
+      const args = name === "workspace:dismiss" ? ", tag" : "";
+      assert.ok(preload.includes(`invoke("${name}"${args})`), name);
+    }
+    assert.ok(preload.includes('subscribe("workspace:noticeChanged", callback)'));
+    assert.equal(handlers["workspace:notice"](), null);
     assert.throws(handlers["workspace:release"],/Играю/);
     assert.ok(!JSON.stringify(handlers["workspace:diagnostics"]()).includes("sensitive"));
     assert.ok(workspace.newer("v1.10.0","1.3.0"));

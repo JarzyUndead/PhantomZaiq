@@ -351,27 +351,28 @@ function sleep(ms) {
   });
 }
 function stripManagedBlock(text) {
-  const eol = detectEol(text);
-  const lines = text.split(/\r?\n/);
-  const kept = [];
-  let inBlock = false;
-  let changed = false;
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (trimmed === BLOCK_START) {
-      inBlock = true;
-      changed = true;
-      continue;
+  if (!text.includes(BLOCK_START) && !text.includes(BLOCK_END)) return text;
+  // Keep the original bytes outside complete blocks, including mixed line endings.
+  let start = -1, keptFrom = 0, result = "";
+  const malformed = () => new Error("Повреждены границы блока Zaiq в hosts. Файл оставлен без изменений.");
+  for (const match of text.matchAll(/[^\n]*\n|[^\n]+$/g)) {
+    const line = match[0].trim();
+    if (line === BLOCK_START) {
+      if (start !== -1) throw malformed();
+      start = match.index;
+    } else if (line === BLOCK_END) {
+      if (start === -1) throw malformed();
+      const after = match.index + match[0].length;
+      const prefix = text.slice(keptFrom, start);
+      // Remove only the separator inserted by applyNow. Never join two user lines.
+      const base = prefix.replace(/\r?\n$/, "");
+      result += after === text.length || !base || base.endsWith("\n") ? base : prefix;
+      keptFrom = after;
+      start = -1;
     }
-    if (inBlock) {
-      if (trimmed === BLOCK_END) inBlock = false;
-      continue;
-    }
-    kept.push(line);
   }
-  if (!changed) return text;
-  const joined = kept.join(eol).replace(/(?:\r?\n)+$/, "");
-  return `${joined}${eol}`;
+  if (start !== -1) throw malformed();
+  return result + text.slice(keptFrom);
 }
 var DnsBypass = class {
   projectRoot;
@@ -390,9 +391,12 @@ var DnsBypass = class {
   nrptServers = [];
   nrptSuffixes = [];
   applied = false;
+  revision = 0;
   queue = Promise.resolve();
   constructor(options) {
     this.projectRoot = options.projectRoot;
+    // An alternate hosts file belongs to a sandbox, never to Windows DNS.
+    this.systemDns = options.hostsPath == null;
     this.hostsPath = options.hostsPath ?? defaultHostsPath();
     this.configPath = import_node_path2.default.join(options.projectRoot, "config", "dns-bypass.json");
     this.dynamicPath = import_node_path2.default.join(options.projectRoot, "core", "dns-bypass-dynamic.json");
@@ -515,16 +519,23 @@ var DnsBypass = class {
     return filterDnsEntries([...this.domains, ...dynamic], this.overrides, this.nrptSuffixes, roots);
   }
   apply() {
-    return this.enqueue(() => this.applyNow());
+    const revision = this.revision;
+    return this.enqueue(() => this.applyNow(revision));
+  }
+  cancelPending() {
+    this.revision++;
   }
   restore() {
+    this.cancelPending();
+    this.applied = false;
     return this.enqueue(() => this.restoreNow());
   }
   /** Перечитать IP и перезаписать блок, если обход уже применён. */
   refresh() {
+    const revision = this.revision;
     return this.enqueue(async () => {
       if (!this.applied) return;
-      await this.applyNow();
+      await this.applyNow(revision);
     });
   }
   enqueue(task) {
@@ -537,8 +548,8 @@ var DnsBypass = class {
     this.queue = next;
     return next;
   }
-  async applyNow() {
-    if (process.platform !== "win32") return;
+  async applyNow(revision) {
+    if (revision !== this.revision || (this.systemDns && process.platform !== "win32")) return;
     if (!this.isEnabled()) {
       await this.restoreNow();
       return;
@@ -550,7 +561,10 @@ var DnsBypass = class {
     }
     let nrptApplied = false;
     try {
-      nrptApplied = await this.applyNrpt(active.nrptSuffixes);
+      if (active.nrptSuffixes.length && this.nrptServers.length)
+        nrptApplied = await this.applyNrpt(active.nrptSuffixes);
+      else if (this.applied)
+        await this.removeNrpt();
     } catch (error) {
       this.onLog(
         "warn",
@@ -565,7 +579,7 @@ var DnsBypass = class {
     const resolved = [];
     let dohCursor = 0;
     const dohWorkers = Array.from({ length: Math.min(12, dohDomains.length) }, async () => {
-      while (dohCursor < dohDomains.length) {
+      while (revision === this.revision && dohCursor < dohDomains.length) {
         const index = dohCursor;
         dohCursor += 1;
         const domain = dohDomains[index];
@@ -577,6 +591,7 @@ var DnsBypass = class {
       }
     });
     await Promise.all(dohWorkers);
+    if (revision !== this.revision) return;
     const nextDynamicResolved = /* @__PURE__ */ new Map();
     for (const item of resolved) {
       let ipv4 = item.addresses.filter((address) => import_node_net2.default.isIPv4(address));
@@ -588,34 +603,37 @@ var DnsBypass = class {
       }
       for (const ip of ipv4.slice(0, MAX_IPS_PER_DOMAIN)) entries.push(`${ip} ${item.domain}`);
     }
-    this.dynamicResolved = nextDynamicResolved;
     let hostsApplied = false;
+    let hostsChanged = false;
     if (entries.length === 0) {
-      this.onLog("warn", "DNS-\u043E\u0431\u0445\u043E\u0434: DoH \u043D\u0435 \u0432\u0435\u0440\u043D\u0443\u043B \u043D\u0438 \u043E\u0434\u043D\u043E\u0433\u043E \u0430\u0434\u0440\u0435\u0441\u0430, hosts \u043D\u0435 \u0438\u0437\u043C\u0435\u043D\u0451\u043D");
-    } else {
-      try {
-        const original = await (0, import_promises.readFile)(this.hostsPath, "latin1");
-        const eol = detectEol(original);
-        const base = stripManagedBlock(original).replace(/(?:\r?\n)+$/, "");
-        const block = [
-          BLOCK_START,
-          "# Temporary Zaiq DNS entries. Removed automatically when engine stops.",
-          ...entries,
-          BLOCK_END
-        ].join(eol);
-        const next = `${base}${eol}${eol}${block}${eol}`;
-        await this.writeHosts(next);
-        hostsApplied = true;
-      } catch (error) {
+      this.onLog("warn", "DNS-обход: DoH не вернул адресов. Удаляю прежние временные записи.");
+    }
+    try {
+      const original = await (0, import_promises.readFile)(this.hostsPath, "latin1");
+      const eol = detectEol(original);
+      const base = stripManagedBlock(original);
+      const block = [
+        BLOCK_START,
+        "# Temporary Zaiq DNS entries. Removed automatically when engine stops.",
+        ...entries,
+        BLOCK_END
+      ].join(eol);
+      const next = entries.length ? `${base}${eol}${block}${eol}` : base;
+      if (next !== original) {
+        await this.writeHosts(next, original);
+        hostsChanged = true;
+      }
+      hostsApplied = entries.length > 0;
+    } catch (error) {
         this.onLog(
           "warn",
           `DNS-\u043E\u0431\u0445\u043E\u0434: \u043D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u044C hosts \u2014 ${error instanceof Error ? error.message : String(error)}`
         );
-      }
     }
+    this.dynamicResolved = hostsApplied ? nextDynamicResolved : new Map();
     this.applied = hostsApplied || nrptApplied;
+    if (hostsChanged || nrptApplied) await this.flushDns();
     if (hostsApplied || nrptApplied) {
-      await this.flushDns();
       const parts = [];
       if (hostsApplied) parts.push(`${entries.length} записей hosts (${active.overrides.size} статических${this.dynamicResolved.size > 0 ? `, ${this.dynamicResolved.size} динамических` : ""} доменов)`);
       if (nrptApplied) parts.push(`${active.nrptSuffixes.length} \u043F\u0440\u0430\u0432\u0438\u043B NRPT \u2192 ${this.nrptServers.join(", ")}`);
@@ -623,16 +641,16 @@ var DnsBypass = class {
     }
   }
   async applyNrpt(suffixes) {
-    if (suffixes.length === 0 || this.nrptServers.length === 0) return false;
+    if (!this.systemDns || suffixes.length === 0 || this.nrptServers.length === 0) return false;
     const servers = this.nrptServers.map((server) => `'${server}'`).join(",");
     const rulesFile = import_node_path2.default.join((0, import_node_os.tmpdir)(), `zaiq-nrpt-${String(process.pid)}.json`);
     await (0, import_promises.writeFile)(rulesFile, JSON.stringify(suffixes), "utf8");
     const escapedRulesFile = rulesFile.replace(/'/g, "''");
     const script = [
+      "$ErrorActionPreference = 'Stop'",
       `$rules = Get-Content -LiteralPath '${escapedRulesFile}' -Raw -Encoding UTF8 | ConvertFrom-Json`,
-      "Get-DnsClientNrptRule | Where-Object { $_.Comment -eq 'Zaiq DNS bypass' } | Remove-DnsClientNrptRule -Force -ErrorAction SilentlyContinue",
-      `foreach ($ns in @($rules)) { Add-DnsClientNrptRule -Namespace ([string]$ns) -NameServers @(${servers}) -Comment 'Zaiq DNS bypass' -ErrorAction SilentlyContinue | Out-Null }`,
-      "exit 0"
+      "Get-DnsClientNrptRule | Where-Object { $_.Comment -eq 'Zaiq DNS bypass' } | Remove-DnsClientNrptRule -Force",
+      `foreach ($ns in @($rules)) { Add-DnsClientNrptRule -Namespace ([string]$ns) -NameServers @(${servers}) -Comment 'Zaiq DNS bypass' | Out-Null }`
     ].join("; ");
     try {
       await execFileAsync(
@@ -649,7 +667,8 @@ var DnsBypass = class {
     return true;
   }
   async removeNrpt() {
-    await execFileAsync(
+    if (!this.systemDns) return false;
+    const { stdout } = await execFileAsync(
       "powershell.exe",
       [
         "-NoProfile",
@@ -657,16 +676,17 @@ var DnsBypass = class {
         "-ExecutionPolicy",
         "Bypass",
         "-Command",
-        "Get-DnsClientNrptRule | Where-Object { $_.Comment -eq 'Zaiq DNS bypass' } | Remove-DnsClientNrptRule -Force -ErrorAction SilentlyContinue; exit 0"
+        "$ErrorActionPreference = 'Stop'; $rules = @(Get-DnsClientNrptRule | Where-Object { $_.Comment -eq 'Zaiq DNS bypass' }); if ($rules.Count) { $rules | Remove-DnsClientNrptRule -Force; 'removed' }"
       ],
       { windowsHide: true, timeout: 15e3 }
     );
+    return stdout.trim() === "removed";
   }
   async restoreNow() {
-    if (process.platform !== "win32") return;
+    if (this.systemDns && process.platform !== "win32") return;
     let changed = false;
     try {
-      await this.removeNrpt();
+      changed = await this.removeNrpt();
     } catch (error) {
       this.onLog(
         "warn",
@@ -677,8 +697,10 @@ var DnsBypass = class {
       const original = await (0, import_promises.readFile)(this.hostsPath, "latin1");
       if (original.includes(BLOCK_START)) {
         const cleaned = stripManagedBlock(original);
-        if (cleaned !== original) await this.writeHosts(cleaned);
-        changed = true;
+        if (cleaned !== original) {
+          await this.writeHosts(cleaned, original);
+          changed = true;
+        }
       }
     } catch (error) {
       this.onLog(
@@ -693,35 +715,28 @@ var DnsBypass = class {
       this.onLog("info", "DNS-\u043E\u0431\u0445\u043E\u0434: \u0432\u0440\u0435\u043C\u0435\u043D\u043D\u044B\u0435 \u0437\u0430\u043F\u0438\u0441\u0438 hosts \u0438 \u043F\u0440\u0430\u0432\u0438\u043B\u0430 NRPT \u0443\u0434\u0430\u043B\u0435\u043D\u044B");
     }
   }
-  async writeHosts(content) {
-    const temp = `${this.hostsPath}.zaiq.tmp`;
+  async writeHosts(content, original) {
+    const temp = `${this.hostsPath}.${require("node:crypto").randomUUID()}.tmp`;
     let lastError = null;
     for (let attempt = 0; attempt < 6; attempt += 1) {
       try {
-        await (0, import_promises.writeFile)(temp, content, "latin1");
-      } catch (error) {
-        lastError = error;
-      }
-      try {
+        await (0, import_promises.writeFile)(temp, content, {encoding: "latin1", flag: "wx"});
+        if (await (0, import_promises.readFile)(this.hostsPath, "latin1") !== original)
+          throw new Error("Файл hosts изменён другой программой, запись отменена");
         await (0, import_promises.rename)(temp, this.hostsPath);
         return;
-      } catch {
-        try {
-          await (0, import_promises.writeFile)(this.hostsPath, content, "latin1");
-          return;
-        } catch (error) {
-          lastError = error;
-        }
-      }
-      try {
-        await (0, import_promises.unlink)(temp);
-      } catch {
+      } catch (error) {
+        if (!["EBUSY", "EACCES", "EPERM"].includes(error.code)) throw error;
+        lastError = error;
+      } finally {
+        await (0, import_promises.unlink)(temp).catch(() => {});
       }
       await sleep(150 * (attempt + 1));
     }
     throw lastError instanceof Error ? lastError : new Error("hosts write failed");
   }
   async flushDns() {
+    if (!this.systemDns) return;
     try {
       await execFileAsync("ipconfig", ["/flushdns"], { windowsHide: true, timeout: 5e3 });
     } catch {

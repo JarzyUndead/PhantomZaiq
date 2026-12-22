@@ -16,19 +16,20 @@ export default function Lists(){
     setBusy(true);setMessage("");
     try{setMessage(await task())}catch(e){setMessage(String(e))}finally{setBusy(false)}
   }
-  async function load(id?:string){
+  async function load(id?:string,keepBulk=false){
     const all=await api.lists.list();
     const selected=id??all.find(i=>i.editable)?.id??all[0]?.id;
     if(!selected)return t("Списков нет","No lists available");
     const next=await api.lists.read(selected);
-    setItems(all);setData(next);setDraft(clean(next.userText));setBulk("");setClear(false);setQuery("");
+    setItems(all);setData(next);setDraft(clean(next.userText));setQuery("");
+    if(!keepBulk){setBulk("");setClear(false)}
     return "";
   }
   useEffect(()=>{void run(()=>load())},[]);
   const save=(restart:boolean)=>run(async()=>{
     if(!info)return "";
     const result=await api.lists.saveUser(info.id,draft);
-    await load(info.id);
+    await load(info.id,true);
     let text=t("Список сохранён","List saved");
     if(result.warnings.length)text+=`\n${t("Пропущено","Skipped")}: ${result.warnings.length}\n${result.warnings.slice(0,10).join("\n")}`;
     if(restart){

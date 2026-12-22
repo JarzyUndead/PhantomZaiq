@@ -1,9 +1,11 @@
 import React, {Suspense,lazy,useCallback,useEffect,useRef,useState} from "react";
 import {createRoot} from "react-dom/client";
+import {version} from "../package.json";
 import {Activity, AppWindow, Command, GalleryVerticalEnd, House, List, Maximize2, Power, Settings2, SlidersHorizontal, X} from "lucide-react";
 import {Commands,Engine,Notifications,Title,Welcome,useEngine,useNotices} from "pz-legacy";
 import {t,discard} from "./language";
 import Dashboard from "./Dashboard";
+import UpdateNotice from "./UpdateNotice";
 import {api,type Prefs,type Connection} from "./api";
 import "./main.css";
 
@@ -21,6 +23,7 @@ const links = [
 const systemTabs = ["diagnostics","settings","help","about"];
 const tabLabels=[t("Диагностика","Diagnostics"),t("Настройки","Settings"),t("Помощь","Help"),t("О приложении","About")];
 const classic = () => location.replace("./index.html?classic");
+const whatsNewKey=`pz.seen.${version}`;
 
 class Recovery extends React.Component<React.PropsWithChildren,{failed:boolean}> {
   state = {failed:false};
@@ -45,7 +48,7 @@ function Shell(){
     api.desktop.connection().then(setConnection).catch(e=>console.warn(e));
     return api.desktop.onConnection(setConnection);
   },[]);
-  const [whatsNew,setWhatsNew]=useState(()=>!welcome && !localStorage.getItem("pz.seen31"));
+  const [whatsNew,setWhatsNew]=useState(()=>!welcome && !localStorage.getItem(whatsNewKey));
   const [recoveryNote,setRecoveryNote]=useState("");
   useEffect(()=>{
     api.desktop.prefsState().then(state=>{
@@ -73,11 +76,13 @@ function Shell(){
     api.desktop.get().then(setPrefs).catch(fail);
     api.desktop.automatic().then(setAutomatic).catch(fail);
     api.desktop.recovery().then(setSafe).catch(fail);
+    return api.desktop.onGame(setAutomatic);
+  },[]);
+  useEffect(()=>{
     const off=[
       api.app.onTrayCommand(id=>{ if(mini)void size(false);nav(id.replace("open-page:","")); }),
       api.autoReaction.onAction(msg=>notices.push("warning","Авто-реакция",msg)),
-      api.profiles.onTestProgress(()=>lastTest.current=Date.now()),
-      api.desktop.onGame(setAutomatic)
+      api.profiles.onTestProgress(()=>lastTest.current=Date.now())
     ];
     function key(e:KeyboardEvent){
       if(!e.ctrlKey || e.altKey || document.querySelector("dialog[open]"))return;
@@ -139,7 +144,7 @@ function Shell(){
               {" · "}{t("фоновые смены профиля и авто-реакция на паузе","background profile changes and automatic response paused")}</span>
               <button onClick={()=>nav("network")}>{t("Проверить сеть","Check network")}</button></div>}
             {recoveryNote&&<div className="banner" role="status">{recoveryNote}<button onClick={()=>setRecoveryNote("")}>{t("Понятно","Dismiss")}</button></div>}
-            {whatsNew&&page==="dashboard"&&<div className="banner"><span><strong>{t("Версия","Version")} 3.1</strong> · {t("DNS-обход Instagram и TikTok, 34 сервиса с переключателями, быстрый автоподбор","Instagram and TikTok DNS bypass, 34 services with toggles, fast autopick")}</span><button aria-label={t("Скрыть нововведения","Dismiss")} onClick={()=>{localStorage.setItem("pz.seen31","1");setWhatsNew(false)}}><X size={17}/></button></div>}
+            {whatsNew&&page==="dashboard"&&<div className="banner"><span><strong>{t("Версия","Version")} {version}</strong> · {t("Новый установщик, уведомления об обновлениях и ускоренная загрузка истории","New installer, update notifications and faster history loading")}</span><button aria-label={t("Скрыть нововведения","Dismiss")} onClick={()=>{localStorage.setItem(whatsNewKey,"1");setWhatsNew(false)}}><X size={17}/></button></div>}
             <div className="page-enter flex flex-col gap-4" key={page}>
               {page!=="dashboard"&&<h1 className="font-semibold">{title}</h1>}
               <Suspense fallback={<p>{t("Загрузка…","Loading…")}</p>}>
@@ -148,7 +153,7 @@ function Shell(){
                 {page==="lists"&&<Lists/>}
                 {page==="system"&&<>
                   <div className="pz-btn-row">{systemTabs.map((key,i)=><button className="pz-btn" key={key} aria-pressed={tab===key} onClick={()=>{if(tab!==key)nav(key)}}>{tabLabels[i]}</button>)}</div>
-                  {tab==="diagnostics"&&<Diagnostics/>}{tab==="settings"&&<Settings paused={automatic||!!engine.settings?.gameMode||!!connection?.paused}/>}
+                  {tab==="diagnostics"&&<Diagnostics mini={mini}/>}{tab==="settings"&&<Settings paused={automatic||!!engine.settings?.gameMode||!!connection?.paused}/>}
                   {(tab==="help"||tab==="about")&&<Reference page={tab} navigate={nav}/>}
                 </>}
                 {page==="network"&&<Network connection={connection} eco={!!prefs?.eco} paused={automatic||!!engine.settings?.gameMode||mini}/>}
@@ -160,8 +165,9 @@ function Shell(){
       </div>
     </div>
     {mini&&<div className="mini-window"><button title="Переключить" disabled={engine.busy||!engine.settings} onClick={()=>engine.toggle().catch(fail)}><Power/></button>{state}<button title="Развернуть" onClick={()=>size(false)}><Maximize2 size={17}/></button></div>}
+    <UpdateNotice hidden={mini||palette||welcome||automatic||!!engine.settings?.gameMode||!!engine.settings?.quiet||prefs?.autoUpdates!==true}/>
     <Commands open={palette&&!mini} onClose={()=>setPalette(false)} onNavigate={nav} onOpenOnboarding={()=>setWelcome(true)}/>
-    <Welcome open={welcome&&!mini} onClose={()=>{setWelcome(false);localStorage.setItem("pz.seen31","1")}}/>
+    <Welcome open={welcome&&!mini} onClose={()=>{setWelcome(false);localStorage.setItem(whatsNewKey,"1")}}/>
   </>;
 }
 createRoot(document.getElementById("root")!).render(<Recovery><Notifications><Engine><Shell/></Engine></Notifications></Recovery>);

@@ -151,6 +151,8 @@ export default function Preferences({value,onChange,classic,preview}:{value:Pref
     </section>
     <section className="pz-panel">
       <h2>{t("Обновления","Updates")}</h2>
+      <label>{t("Уведомлять о новых версиях","Notify me about new versions")}<input type="checkbox" disabled={busy} checked={draft.autoUpdates} onChange={e=>change({autoUpdates:e.target.checked})}/></label>
+      <small>{t("Проверять стабильные релизы на GitHub после запуска и каждые 6 часов, в том числе в трее. В режимах «Играю», «Не беспокоить» и при аварийном запуске автопроверка приостановлена.","Check stable releases on GitHub after startup and every 6 hours, including in the tray. Paused in game mode, Do Not Disturb and recovery.")}</small>
       <div className="pz-btn-row">
         <button className="pz-btn" disabled={busy} onClick={()=>run(async()=>{
           setRelease(undefined);

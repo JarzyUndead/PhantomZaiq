@@ -6,6 +6,7 @@ const assert=require("node:assert/strict");
 assert(!app.isPackaged);
 if(process.argv.includes("--software"))app.disableHardwareAcceleration();
 const root=path.resolve(__dirname,"..");
+const benchmark=process.argv.includes("--benchmark");
 const archive=process.argv.includes("--source")?path.join(root,"app-extracted"):path.join(root,"build","app.asar");
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),"pz-window-"));
 const service=name=>require(path.join(archive,"dist/electron/electron/services",name));
@@ -35,7 +36,9 @@ async function open(trigger){
 }
 async function test(){
   for(const name of ["config","assets"])fs.cpSync(path.join(root,"resources",name),path.join(temp,name),{recursive:true});
+  fs.cpSync(path.join(root,"resources/runtime/lists"),path.join(temp,"runtime/lists"),{recursive:true});
   fs.mkdirSync(path.join(temp,"core"));
+  if(process.argv.includes("--history"))require("./benchmark.cjs").seedHistory(path.join(temp,"core/history.json"));
   fs.writeFileSync(path.join(temp,"portable.flag"),"");
   fs.writeFileSync(path.join(temp,"core/settings.json"),JSON.stringify({autoStart:false,autoStartEngine:false}));
   Object.defineProperty(app,"isPackaged",{value:true});
@@ -45,17 +48,42 @@ async function test(){
   app.setLoginItemSettings=()=>assert.fail("Unexpected login settings change");
   globalShortcut.register=()=>false;
   const pm=service("processManager").ProcessManager.prototype;
-  pm.getStatus=async function(){return this.currentStatus()};
+  let manager;
+  pm.getStatus=async function(){manager=this;return this.currentStatus()};
   pm.start=()=>assert.fail("Engine must stay stopped");
   service("autoBypass").AutoBypass.prototype.start=()=>{};
+  const dns=service("dnsBypass").DnsBypass.prototype;
+  dns.restore=async()=>{};
+  dns.apply=()=>assert.fail("Unexpected system DNS change");
+  service("tiktokBypass").TikTokBypass.prototype.enable=()=>assert.fail("Unexpected proxy startup");
   const tg=service("tgwsProxyManager").TgWsProxyManager.prototype;
   tg.autoStart=tg.shutdown=async()=>{};
   tg.getStatus=async()=>({state:"stopped"});
   const buildMenu=Menu.buildFromTemplate;
-  let openProfiles;
+  const updates=process.argv.includes("--updates");
+  let openProfiles,openRelease,checks=0,wake;
+  const notified=new Promise(resolve=>{wake=resolve});
+  global.fetch=async url=>{
+    assert.equal(url,"https://api.github.com/repos/JarzyUndead/PhantomZaiq/releases/latest");
+    checks++;
+    return {ok:true,json:async()=>({tag_name:updates?"v100.1.0":"v1.0.0"})};
+  };
+  if(updates){
+    const {Notification,shell}=require("electron");
+    Notification.isSupported=()=>true;
+    Notification.prototype.show=function(){wake(this.title)};
+    Notification.prototype.close=()=>{};
+    shell.openExternal=()=>assert.fail("No release should open automatically");
+    const watcher=service("workspace").ReleaseWatcher.prototype;
+    const schedule=watcher.schedule;
+    watcher.schedule=function(ms){return schedule.call(this,ms===15000?250:ms)};
+  }
   Menu.buildFromTemplate=function(template){
     const navigation=template.find(item=>item.label==="Перейти");
-    if(navigation)openProfiles=navigation.submenu.find(item=>item.label==="Профили").click;
+    if(navigation){
+      openRelease=template.find(item=>item.label?.includes("открыть релиз"))?.click;
+      openProfiles=navigation.submenu.find(item=>item.label==="Профили").click;
+    }
     return buildMenu.call(this,template);
   };
   if(process.argv.includes("--maintenance")){
@@ -78,11 +106,18 @@ async function test(){
     let ready;
     const initialized=new Promise(resolve=>{ready=resolve});
     globalShortcut.register=()=>{ready();return false};
+    const entered=performance.now();
     start();
     await initialized;
-    console.log("Tray ready (ms)",Math.round(process.uptime()*1000));
+    if(benchmark)console.log("Main to tray (ms)",Math.round(performance.now()-entered));
+    else console.log("Tray ready (ms)",Math.round(process.uptime()*1000));
     console.log("Tray startup",await measure());
     assert.equal(BrowserWindow.getAllWindows().length,0);
+    if(updates){
+      assert.match(await notified,/v100\.1\.0/);
+      assert.equal(typeof openRelease,"function");
+      assert.equal(checks,1);
+    }
     const openedAt=performance.now();
     first=await open(()=>app.emit("second-instance"));
     console.log("Dashboard from tray (ms)",Math.round(performance.now()-openedAt));
@@ -90,7 +125,36 @@ async function test(){
   if(!trayStart||process.argv.includes("--recovery"))console.log("Dashboard ready (ms)",Math.round(process.uptime()*1000));
   assert.equal((await first.webContents.executeJavaScript("window.zaiqAPI.desktop.outages()")).mode,"off");
   assert.equal(app.getPath("userData"),path.join(temp,"portable-data"));
-  if(!process.argv.includes("--source"))assert.deepEqual(await first.webContents.executeJavaScript("window.zaiqAPI.desktop.verify()"),[]);
+  if(updates){
+    const js=code=>first.webContents.executeJavaScript(code);
+    assert.equal(await js("window.zaiqAPI.app.updateNotice().then(info=>info.latest)"),"v100.1.0");
+    await js("window.zaiqAPI.app.dismissUpdate('v100.1.0')");
+    assert.equal(await js("window.zaiqAPI.app.updateNotice()"),null);
+    assert.equal(openRelease,undefined);
+    assert.equal(await js("window.zaiqAPI.desktop.save({autoUpdates:false}).then(p=>p.autoUpdates)"),false);
+    assert.equal(await js("window.zaiqAPI.app.release().then(info=>info.update)"),true);
+    assert.equal(checks,2);
+    console.log("Update in tray, notification, menu, dismissal and manual release check OK");
+  }
+  let blocked=false;
+  first.webContents.emit("will-navigate",{preventDefault(){blocked=true}},"https://external.example/");
+  assert.equal(blocked,true);
+  blocked=false;
+  first.webContents.emit("will-navigate",{preventDefault(){blocked=true}},first.webContents.getURL()+"?classic");
+  assert.equal(blocked,false);
+  if(process.argv.includes("--services")){
+    const result=await first.webContents.executeJavaScript(`(async()=>{
+      const {settings,targets}=window.zaiqAPI;
+      const all=[...new Set((await targets.list()).targets.map(t=>t.category))];
+      const refused=await settings.save({disabledCategories:all}).then(()=>false,()=>true);
+      const saved=await settings.save({disabledCategories:[" Discord ","discord","unknown-category"]});
+      const restored=await settings.save({disabledCategories:[]});
+      return {refused,disabled:saved.disabledCategories,restored:restored.disabledCategories};
+    })()`);
+    assert.deepEqual(result,{refused:true,disabled:["discord"],restored:[]});
+    console.log("Service toggles, category validation and navigation guard OK");
+  }
+  if(!benchmark&&!process.argv.includes("--source"))assert.deepEqual(await first.webContents.executeJavaScript("window.zaiqAPI.desktop.verify()"),[]);
   if(process.argv.includes("--maintenance")){
     const exec=code=>first.webContents.executeJavaScript("window.zaiqAPI.desktop."+code);
     assert.equal(await exec("prefsState()"),"restored");
@@ -128,6 +192,61 @@ async function test(){
   const second=await open(()=>app.emit("second-instance"));
   assert.notEqual(first,second);
   console.log("Reopened",await second.webContents.executeJavaScript("window.zaiqAPI.app.info().then(i=>i.version)"));
+  if(benchmark&&!process.argv.includes("--source"))assert.deepEqual(await second.webContents.executeJavaScript("window.zaiqAPI.desktop.verify()"),[]);
+  if(process.argv.includes("--history")){
+    const history=new (service("healthHistory").HealthHistory)({projectRoot:temp,onLog:assert.fail});
+    const before=fs.readFileSync(history.filePath);
+    await history.load();
+    assert.equal(history.list().length,4320);
+    await history.persist();
+    assert(before.equals(fs.readFileSync(history.filePath)));
+    assert.equal(await second.webContents.executeJavaScript('window.zaiqAPI.history.list("dashboard").then(view=>view.count)'),4320);
+    console.log("Full history in Electron: read, IPC and byte-for-byte save OK");
+  }
+  if(process.argv.includes("--logs")){
+    const wc=second.webContents;
+    const exec=js=>wc.executeJavaScript(js);
+    const watch=async (enabled,action)=>{
+      const event=once(wc.ipc,"logs:watch");
+      await action();
+      assert.equal((await event)[1],enabled);
+    };
+    const displayed=async text=>exec(`new Promise(done=>{
+      const ready=()=>{
+        const log=document.querySelector(".system-log");
+        if(log?.textContent.includes(${JSON.stringify(text)})){observer.disconnect();done(log.textContent.split("\\n").length)}
+      };
+      const observer=new MutationObserver(ready);
+      observer.observe(document.body,{subtree:true,childList:true,characterData:true});ready();
+    })`);
+    const api="window.zaiqAPI";
+    const editor=await exec(`${api}.profiles.editor()`);
+    assert.deepEqual(editor.profiles,await exec(`${api}.profiles.list()`));
+    assert(editor.presets.length>0&&editor.presets[0].profiles.length>0&&!editor.presets[0].args);
+    assert.deepEqual(await exec(`Promise.all([${api}.settings.get(),${api}.settings.get()]).then(([a,b])=>[a.presetId,b.presetId])`),
+      Array(2).fill(await exec(`${api}.settings.get().then(s=>s.presetId)`)));
+    await watch(true,()=>exec('document.querySelector("aside nav button:nth-child(4)").click()'));
+    await exec(`${api}.logs.list(1)`);
+    for(let i=1;i<=600;i++)manager.log("info",`load-${i}-end`);
+    assert.equal(await displayed("load-600-end"),400);
+    await watch(false,()=>second.hide());
+    manager.log("info","while-hidden");
+    const visible=watch(true,()=>second.show());
+    await visible;
+    assert.equal(await displayed("while-hidden"),400);
+    await exec('Array.from(document.querySelectorAll("button")).find(b=>b.textContent.includes("Очистить журнал")).click()');
+    await displayed("Нет записей");
+    await watch(false,()=>exec('document.querySelector("aside nav button:first-child").click()'));
+    await watch(true,()=>exec(`window.rows=[];window.unsubscribe=${api}.logs.onEntry(row=>window.rows.push(row.message));void 0`));
+    const received=exec(`new Promise(done=>{const off=${api}.logs.onBatch(batch=>{off();done(batch.map(row=>row.message))})})`);
+    await exec(`${api}.logs.list(1)`);
+    manager.log("info","legacy-1");
+    manager.log("info","legacy-2");
+    assert.deepEqual(await received,["legacy-1","legacy-2"]);
+    assert.deepEqual(await exec("window.rows"),["legacy-1","legacy-2"]);
+    await watch(false,()=>exec("window.unsubscribe();window.unsubscribe()"));
+    console.log("Profile editor, batched and legacy logs, 400 row cap, visibility, clear and unsubscribe OK");
+  }
   if(process.argv.includes("--layout")){
     await second.webContents.executeJavaScript(`new Promise(done=>{
       const check=()=>{

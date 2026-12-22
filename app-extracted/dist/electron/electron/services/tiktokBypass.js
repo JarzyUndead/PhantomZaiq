@@ -883,6 +883,8 @@ var TikTokBypass = class {
     }
   }
   enable() {
+    if (this.closing) return Promise.resolve(this.state);
+    if (this.disableTask) return this.disableTask.then(() => this.enable());
     if (this.state.phase === "connected") return Promise.resolve(this.state);
     if (this.enableTask !== null) return this.enableTask;
     this.cancelled = false;
@@ -899,7 +901,11 @@ var TikTokBypass = class {
     this.enableTask = task;
     return task;
   }
-  async disable() {
+  disable() {
+    if (!this.disableTask) this.disableTask = this.doDisable().finally(() => { this.disableTask = null; });
+    return this.disableTask;
+  }
+  async doDisable() {
     this.cancelled = true;
     this.generation += 1;
     const pending = this.enableTask;
@@ -912,24 +918,26 @@ var TikTokBypass = class {
     }
     this.stopRuntime();
     this.closePacServer();
-    this.restoreSystemProxySync();
+    const restored = this.restoreSystemProxySync();
     this.persisted.enabled = false;
     this.savePersisted();
     this.updateState({
-      phase: "off",
+      phase: restored ? "off" : "error",
       enabled: false,
       country: null,
       countryName: null,
       latencyMs: null,
       poolSize: 0,
       checked: 0,
-      error: null
+      error: restored ? null : "Не удалось восстановить системный прокси. Повторите отключение."
     });
+    if (!restored) return this.state;
     this.onLog("info", "TikTok: \u043E\u0431\u0445\u043E\u0434 \u0432\u044B\u043A\u043B\u044E\u0447\u0435\u043D");
     return this.state;
   }
   /** Синхронная остановка при выходе из приложения (чтобы не оставить чужой PAC в реестре). */
   shutdownSync() {
+    this.closing = true;
     this.cancelled = true;
     this.generation += 1;
     this.stopRuntime();
@@ -977,10 +985,12 @@ var TikTokBypass = class {
     }
     this.activeGen = gen;
     const started = await this.startXray(nodes, httpPort, gen);
+    if (this.isCancelled(gen)) return this.state;
     if (!started) {
       return this.fail("\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0437\u0430\u043F\u0443\u0441\u0442\u0438\u0442\u044C \u043F\u0440\u043E\u043A\u0441\u0438 TikTok. \u041F\u043E\u043F\u0440\u043E\u0431\u0443\u0439\u0442\u0435 \u0435\u0449\u0451 \u0440\u0430\u0437.", gen);
     }
     const pacStarted = await this.ensurePacServer();
+    if (this.isCancelled(gen)) return this.state;
     if (!pacStarted) {
       this.stopRuntime();
       return this.fail("\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0437\u0430\u043F\u0443\u0441\u0442\u0438\u0442\u044C \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u044B\u0439 PAC-\u0441\u0435\u0440\u0432\u0435\u0440.", gen);
@@ -1516,21 +1526,29 @@ var TikTokBypass = class {
     return `http://127.0.0.1:${String(this.pacPort)}/tiktok.pac`;
   }
   queryAutoConfigUrlSync() {
+    // Missing value (null) and an unreadable registry (undefined) require different actions.
+    // Base64 avoids corrupting non-ASCII paths through the console code page.
     try {
-      const output = (0, import_node_child_process.execFileSync)("reg", ["query", REG_INTERNET_SETTINGS, "/v", "AutoConfigURL"], {
+      const script = [
+        "$ErrorActionPreference = 'Stop'",
+        "$key = Get-Item -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'",
+        "$value = $key.GetValue('AutoConfigURL')",
+        "if ($null -eq $value) { 'absent' } elseif ($key.GetValueKind('AutoConfigURL') -eq 'String') { 'url:' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($value)) }"
+      ].join("; ");
+      const output = (0, import_node_child_process.execFileSync)("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
         encoding: "utf8",
         windowsHide: true,
         timeout: 4e3
-      });
-      const match = /AutoConfigURL\s+REG_SZ\s+(.+)/.exec(output);
-      return match !== null && match[1] !== void 0 ? match[1].trim() : null;
+      }).trim();
+      if (output === "absent") return null;
+      if (output.startsWith("url:")) return Buffer.from(output.slice(4), "base64").toString("utf8");
     } catch {
-      return null;
+      return undefined;
     }
   }
   setAutoConfigUrlSync(value) {
     try {
-      if (value !== null && value.length > 0) {
+      if (value !== null) {
         (0, import_node_child_process.execFileSync)("reg", ["add", REG_INTERNET_SETTINGS, "/v", "AutoConfigURL", "/t", "REG_SZ", "/d", value, "/f"], {
           windowsHide: true,
           timeout: 4e3,
@@ -1543,7 +1561,9 @@ var TikTokBypass = class {
           stdio: "ignore"
         });
       }
+      return true;
     } catch {
+      return false;
     }
   }
   notifyWinInetSync() {
@@ -1569,35 +1589,36 @@ var TikTokBypass = class {
   applySystemProxySync() {
     const url = this.pacUrl();
     if (url === null) return false;
-    try {
-      const current = this.queryAutoConfigUrlSync();
-      if (current !== url) {
-        this.persisted.previousAutoConfigUrl = current;
-      }
-      (0, import_node_child_process.execFileSync)("reg", ["add", REG_INTERNET_SETTINGS, "/v", "AutoConfigURL", "/t", "REG_SZ", "/d", url, "/f"], {
-        windowsHide: true,
-        timeout: 4e3,
-        stdio: "ignore"
-      });
-      this.persisted.appliedPacUrl = url;
-      this.savePersisted();
-      this.notifyWinInetAsync();
-      return true;
-    } catch {
+    if (this.persisted.appliedPacUrl !== null && !this.restoreSystemProxySync()) return false;
+    const current = this.queryAutoConfigUrlSync();
+    if (current === undefined) return false;
+    this.persisted.previousAutoConfigUrl = current === url ? null : current;
+    this.persisted.appliedPacUrl = url;
+    // Save recovery data before changing WinINET, even if the app subsequently crashes.
+    if (!this.savePersisted()) {
+      this.persisted.appliedPacUrl = null;
+      this.persisted.previousAutoConfigUrl = null;
       return false;
     }
+    if (!this.setAutoConfigUrlSync(url)) return false;
+    this.notifyWinInetAsync();
+    return true;
   }
   restoreSystemProxySync() {
     const applied = this.persisted.appliedPacUrl;
-    if (applied === null) return;
+    if (applied === null) return true;
     const current = this.queryAutoConfigUrlSync();
+    if (current === undefined || (current === applied && !this.setAutoConfigUrlSync(this.persisted.previousAutoConfigUrl))) {
+      this.onLog("warn", "Не удалось восстановить системный прокси. Сохранены данные для повторной попытки.");
+      return false;
+    }
     if (current === applied) {
-      this.setAutoConfigUrlSync(this.persisted.previousAutoConfigUrl);
       this.notifyWinInetSync();
     }
     this.persisted.appliedPacUrl = null;
     this.persisted.previousAutoConfigUrl = null;
     this.savePersisted();
+    return true;
   }
   // -------------------------------------------------------------------------
   // Сохранение состояния
@@ -1640,7 +1661,7 @@ var TikTokBypass = class {
       }
       this.persisted = {
         enabled: raw["enabled"] === true,
-        appliedPacUrl: typeof raw["appliedPacUrl"] === "string" ? raw["appliedPacUrl"] : null,
+        appliedPacUrl: typeof raw.appliedPacUrl === "string" && /^http:\/\/127\.0\.0\.1:\d{1,5}\/tiktok\.pac$/.test(raw.appliedPacUrl) ? raw.appliedPacUrl : null,
         previousAutoConfigUrl: typeof raw["previousAutoConfigUrl"] === "string" ? raw["previousAutoConfigUrl"] : null,
         nodes
       };
@@ -1649,10 +1670,15 @@ var TikTokBypass = class {
     }
   }
   savePersisted() {
+    const temp = this.stateFile + ".tmp";
     try {
       (0, import_node_fs.mkdirSync)(import_node_path.default.dirname(this.stateFile), { recursive: true });
-      (0, import_node_fs.writeFileSync)(this.stateFile, JSON.stringify(this.persisted, null, 2), "utf8");
+      (0, import_node_fs.writeFileSync)(temp, JSON.stringify(this.persisted, null, 2), "utf8");
+      (0, import_node_fs.renameSync)(temp, this.stateFile);
+      return true;
     } catch {
+      this.onLog("warn", "Не удалось сохранить состояние системного прокси.");
+      return false;
     }
   }
 };

@@ -1,6 +1,10 @@
 # PhantomZaiq — техническая документация
 
-Документ описывает архитектуру PhantomZaiq 3.1.0 (форк Zaiq для Windows 10/11 x64).
+Документ описывает архитектуру PhantomZaiq 3.1.5 (форк Zaiq для Windows 10/11 x64).
+
+## Изменения 3.1.5
+
+Новый мастер установки, фоновая проверка релизов, обработка истории частями и подписка на журнал описаны ниже. Баннер нововведений использует номер из `ui/package.json` и сохраняет закрытие отдельно для каждой версии в `pz.seen.<версия>`. [Описание выпуска](RELEASE_NOTES_v3.1.5.md).
 
 ## Изменения 3.1.0 (возможности Zaiq 0.7.1)
 
@@ -48,7 +52,7 @@ PhantomZaiq состоит из четырёх основных частей:
 | `connectivity.js` | Определение адаптера AmneziaVPN, состояние `ConnectionState` (до 40 событий, пауза на 60 с после отключения), `tcpReachable`, `checkSites` (Instagram + 2 контрольных сайта, стадия `tcp`) |
 | `outages.js` | Наблюдение за `example.com` и `www.microsoft.com` (интервалы 0/30/60/300 с), журнал обрывов до 100 событий, сравнение IPv4/IPv6, экспорт JSON |
 | `desktop.js`, `maintenance.js`, `trayIdle.js` | Параметры интерфейса (`desktop-v2.json`), монитор `PzMonitor.exe`, мини-режим, расписание, список игр, автовыгрузка окна в трей, восстановление `.bak`/`.previous` |
-| `workspace.js` | Проверка последнего релиза на GitHub (таймаут 9 с), диагностический отчёт без секретов, выгрузка окна (`workspace:release`) |
+| `workspace.js` | Ручная и фоновая проверка стабильного релиза GitHub (таймаут 9 с), состояние уведомления, диагностический отчёт без секретов |
 | `routerManager.js` | SSH-подключение к роутеру (`ssh2`), TOFU-проверка ключа, DPAPI-шифрование пароля, автоопределение роутера |
 | `tgwsProxyManager.js` | Запуск `TgWsProxy.exe --portable` с локальным конфигом, контроль порта/процесса, ссылка `tg://proxy` |
 | `strategyTester.js` | Двухэтапный быстрый автоподбор профилей (`failFast`, удержание DNS-обхода) с возвратом исходного состояния |
@@ -120,6 +124,13 @@ PhantomZaiq состоит из четырёх основных частей:
 - **Главная** (`Dashboard.tsx`, `HomeEditor.tsx`): кнопка питания, выбор профиля, статистика истории, сервисы, интеграции; настройка порядка/видимости блоков, локальная обложка (WebP в `desktop-v2.json`, до ~180 КБ), свечение 0–100%, анимации появления. Параметры интерфейса нормализуются в `desktop.js` (`normalize`).
 - **Центр управления** (`Ctrl+,`, кнопка «Центр»): уведомления за сеанс, темы, масштаб, быстрые действия, рейтинг профилей, экспорт отчёта.
 - **Командная палитра** (`Ctrl+K`), мини-режим (`Ctrl+M`, окно 360×90 поверх остальных), уведомления (до 50 записей в памяти окна, тосты в контейнере 340 px).
+
+### Работа под нагрузкой
+
+- `ProfileStore` сверяет содержимое `presets.json` с последней прочитанной копией. При совпадении повторно использует названия, порядок и состав встроенных профилей. Пользовательские профили читаются заново. При открытии редактора `profiles.list("editor")` передаёт только нужные для интерфейса поля. Для запуска движка конфигурация читается и проверяется отдельно.
+- Проверка `list-auto.txt` сохраняет прежний интервал. Сравнение байтов позволяет пропустить повторный разбор неизменившегося файла и обнаружить правки с тем же размером и временем записи. Фильтр выключенных сервисов и перепроверка после запуска движка остаются активны. Кэш ограничен файлами до 1 МиБ.
+- `HealthHistory` обрабатывает большой `history.json` частями. При нестандартном форматировании доступен обычный разбор JSON. Хранятся последние 4320 корректных точек. Одинаковые результаты категорий при чтении используют общие неизменяемые объекты. Сохранение идёт через временный файл и переименование; формат JSON совместим с предыдущей версией.
+- `LogFeed` отправляет записи подписанному окну группами до 128 строк с ожиданием до 80 мс. Раздел диагностики снимает подписку при скрытии или переходе в мини-режим. При возвращении он запрашивает последние 400 записей. Буфер основного процесса и `logs.onEntry` для прежнего интерфейса сохранены.
 - **Локализация**: `t(русскаяСтрока, английскаяСтрока)` в `language.ts`; выбор языка сохраняется в `localStorage` и применяется после перезагрузки окна. Английский — бета.
 - **Уведомление о новом в 3.0**: баннер на главной (`pz.seen30`) с описанием изменений 3.0.0.
 
@@ -141,36 +152,45 @@ PhantomZaiq состоит из четырёх основных частей:
 - `maintenance.loadPrefs` при повреждении `desktop-v2.json` сохраняет его как `.damaged` и восстанавливает из `.bak`; при отсутствии пригодной копии — значения по умолчанию.
 - `integrity.json` (создаётся `scripts/integrity.js`) содержит SHA-256 `package.json`, файлов `dist/**` и `assets/PzMonitor.exe`; `workspace.verify` и проверка монитора используют его.
 - `scripts/portable_update.py` проверяет SHA-256 ZIP, структуру, отсутствие выхода за пределы каталога, блокировку сеанса (`session-v2`), распаковывает во временную папку, переносит пользовательские данные (`core/profiles.json`, пользовательские списки, `portable-data/*`, `tgws/TgWsProxy_data/config.json`), поддерживает `--check` (пробный прогон) и `--update` с откатом.
-- Установщик NSIS при обновлении останавливает `PhantomZaiq.exe`, оба движка, `TgWsProxy.exe`, службы `WinDivert*` и `NetFltr01`, переименовывает занятые драйверы с удалением после перезагрузки, сохраняет пользовательские файлы из `stage\user` (перезаписываются только если файлов ещё нет).
+- `ReleaseWatcher` в основном процессе делает запрос к GitHub Releases через 15 с после запуска и каждые 6 ч. При сетевой ошибке повтор через 30 мин. Флаг `autoUpdates` в `desktop-v2.json` управляет автопроверкой. Режимы игры, тишины и восстановления приостанавливают её. `release-notices.json` в `userData` хранит номер последней показанной версии и отметку о закрытии. Загружаются только сведения о релизе. Ссылка строится из постоянного имени репозитория и проверенного номера версии.
+- `installer/Wizard.xaml` и `Wizard.cs` задают интерфейс WPF. `Setup.cs` проверяет папку, извлекает вложенный пакет NSIS во временную папку в Program Files, сверяет SHA-256 и передаёт выбранные параметры. NSIS проверяет занятость файлов выбранной копии и создаёт файлы из `stage\user`, только если они отсутствуют. При обновлении закройте приложение через трей. После установки мастер проверяет SHA-256 файлов из `stage\app`. Ключи `/S` и `/D=` поддерживаются, `/D=` должен быть последним.
+- `powershell -ExecutionPolicy Bypass -File scripts\build-wizard.ps1 -PreviewOnly` собирает отдельный тестовый EXE без запроса повышения прав, проверяет навигацию и создаёт PNG экранов в `installer\stage` без установки.
 
 ## Сборка, тесты и релиз
 
-Требования: Windows x64, Node.js 24+, npm, Python 3.12+ (Pillow), NSIS 3.11, .NET Framework 4.x (`csc.exe`), папка готовой Electron-среды (установленный PhantomZaiq/Zaiq) для упаковки установщика.
+Требования: Windows x64, Node.js 24+, npm, Python 3.12+ (Pillow), NSIS 3 (в выпуске 3.1.5 использована версия 3.13), .NET Framework 4.8 (`csc.exe`, WPF), папка готовой Electron-среды (установленный PhantomZaiq) для упаковки установщика.
 
 ```powershell
 # зависимости
 cd app-extracted; npm install --omit=dev --ignore-scripts --no-audit --no-fund; cd ..
 cd ui; npm ci; npx playwright install chromium --only-shell; cd ..
 
-# сборка: UI -> PzMonitor.exe -> integrity.json -> node --check -> selftest -> app.asar
+# сборка: UI -> PzMonitor.exe -> integrity.json -> node --check -> selftest -> регрессионные тесты -> app.asar
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -NoDeploy
 
 # тесты интерфейса
 npm --prefix ui test
 
-# -Release: плюс Playwright и build-installer.ps1 (NSIS + Portable ZIP + .sha256)
+# Синтетическая нагрузка во временной папке, без запуска сетевого движка
+node --expose-gc scripts/benchmark.cjs
+
+# Для отдельной копии Electron, после сборки с -NoDeploy
+electron.exe scripts/smoke-window.cjs --tray-start --benchmark --history
+electron.exe scripts/smoke-window.cjs --tray-start --logs --idle --updates --game
+
+# -Release: плюс Playwright и build-installer.ps1 (WPF с вложенным NSIS + Portable ZIP + .sha256)
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Release -InstalledDir "<Electron-среда>"
 
 # проверка релиза
 python scripts\check-release.py
-cd scripts; python -B test_portable_update.py; cd ..
+python -B scripts\test_portable_update.py
 ```
 
-- `build.ps1` без флагов разворачивает собранное в `-InstalledDir` (по умолчанию `%USERPROFILE%\Desktop\Zaiq`) и пытается обновить `Program Files\PhantomZaiq` (при занятых файлах предупреждает).
-- `build-installer.ps1` параметры: `-SourceInstallDir`, `-Makensis`, `-CertificateThumbprint` (подпись через `Set-AuthenticodeSignature`, без сертификата пропускается). Сначала собирается установщик из чистого staging, затем Portable-архив с `portable.flag` и перенесёнными `core/` и пользовательскими списками.
+- `build.ps1` без флагов разворачивает собранное в `-InstalledDir` (по умолчанию `%USERPROFILE%\Desktop\Zaiq`). Для `Program Files` требуется установщик. Для локальных проверок используйте `-NoDeploy`.
+- `build-installer.ps1` параметры: `-SourceInstallDir`, `-Makensis`, `-CertificateThumbprint` (подпись через `Set-AuthenticodeSignature`, без сертификата пропускается). Сначала скрипт собирает пакет NSIS и встраивает его в мастер WPF. Затем добавляет `portable.flag`, исходные настройки и списки из репозитория и создаёт Portable-архив.
 - `ui/version.mjs` обновляет версию ресурсов `PhantomZaiq.exe` через `rcedit`; версия берётся из `app-extracted/package.json` и должна совпадать с `ui/package.json`.
 - **CI** (`.github/workflows/windows.yml`): на `push`/`pull_request` — `windows-latest`, Node 24, `npm install --omit=dev` в `app-extracted`, `scripts/build.ps1 -NoDeploy`, установка Chromium и `npm test` в `ui`, выгрузка `build/app.asar` и `PzMonitor.exe`. Ручной запуск (`workflow_dispatch`, `installer=true`) — job `installer` на self-hosted runner `phantomzaiq-build` с окружением `windows-release` и переменной `PZ_RUNTIME`.
-- **Тесты**: `scripts/selftest.js` (пресеты, списки, скрытый драйвер, `AutoBypass` включая перепроверку/недоступный IP/ожидание движка, TgWsProxy, роутер, preload/main, ребрендинг, версии, вызов `workspace-test.js`), `scripts/workspace-test.js` (desktop/prefs/outages/connectivity/история/профили/снимки/DPAPI), `ui/tests/app.spec.js` (13 сценариев Playwright с мок-API), `test_portable_update.py` (6 тестов, включая 2.9.0 → 3.0.0 → 2.9.0), `check-release.py`.
+- **Тесты**: `scripts/selftest.js` и `scripts/workspace-test.js` (конфигурация, сетевые компоненты, настройки, снимки, DPAPI), `scripts/regression.test.js` (регрессионные проверки), `ui/tests/app.spec.js` (Playwright с тестовым API), `test_portable_update.py` (включая 3.1.0 → 3.1.5 → 3.1.0), `check-release.py`.
 - **Артефакты релиза**: `dist/PhantomZaiq-Setup-<version>.exe`, `PhantomZaiq-Portable-<version>.zip` и `.sha256` для каждого. Каталоги `dist/`, `build/`, `backup-original/`, `installer/stage/`, `node_modules/`, `ui/test-results/`, `app-extracted/dist/renderer/v2/`, `integrity.json`, `resources/assets/PzMonitor.exe` и пользовательские данные исключены из git (`.gitignore`).
 
 ## Безопасность и ограничения

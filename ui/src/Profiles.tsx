@@ -19,8 +19,8 @@ export default function Profiles({paused}:{paused:boolean}){
     try{setMessage(await task())}catch(e){setMessage(String(e))}finally{setBusy(false)}
   }
   async function reload(id?:string){
-    const [all,bases,snapshots]=await Promise.all([api.profiles.list(),api.presets.list(),api.snapshots.list()]);
-    setItems(all);setPresets(bases.presets);setCopies(snapshots);
+    const [{profiles:all,presets},snapshots]=await Promise.all([api.profiles.editor(),api.snapshots.list()]);
+    setItems(all);setPresets(presets);setCopies(snapshots);
     setDraft(all.find(p=>p.id===id)??all[0]);setName("");
     await engine.reloadProfiles();
     return "";
@@ -103,7 +103,8 @@ export default function Profiles({paused}:{paused:boolean}){
         <button className="pz-btn" disabled={busy||dirty||paused} onClick={()=>{
           if(confirm(t("Заменить настройки, профили и списки из снимка?","Restore settings, profiles and lists from this snapshot?")))void run(async()=>{
             const r=await api.snapshots.apply(c.id);await reload(draft?.id);setScores([]);
-            return `${t("Восстановлено","Restored")}: ${r.restored.length} · ${t("Пропущено","Skipped")}: ${r.missing.length}`;
+            const restart=engine.active&&r.restored.length?t(" Перезапустите движок, чтобы применить изменения."," Restart the engine to apply the changes."):"";
+            return `${t("Восстановлено","Restored")}: ${r.restored.length} · ${t("Пропущено","Skipped")}: ${r.missing.length}${restart}`;
           });
         }}>{t("Откатить","Restore")}</button>
         <button className="pz-btn" disabled={busy} onClick={()=>{

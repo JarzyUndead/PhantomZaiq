@@ -96,9 +96,10 @@ export function categoriesFromTargets(targets: readonly ServiceTarget[] | null |
   const result: ServiceCategoryVisual[] = [];
   const seen = new Set<string>();
   for (const target of targets) {
-    if (seen.has(target.category)) continue;
-    seen.add(target.category);
-    result.push(serviceVisual(target.category));
+    const id=target.category.trim().toLowerCase();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    result.push(serviceVisual(id));
   }
   return result.length > 0 ? result : [...SERVICE_CATEGORIES];
 }

@@ -79,7 +79,8 @@ const AUTO_LIST_FILE_NAME = "list-auto.txt";
 const AUTO_LIST_HEADER = "# PhantomZaiq: автоматически добавленные домены (файл ведёт сетевой движок)\n";
 const DOMAIN_PATTERN = /^(\^)?[a-z0-9*_](?:[a-z0-9*_.-]*[a-z0-9*_])?$/i;
 const IPV4_PATTERN = /^(?:\d{1,3}\.){3}\d{1,3}(?:\/\d{1,2})?$/;
-const IPV6_PATTERN = /^[0-9a-f:]+(?:\/\d{1,3})?$/i;
+const { isIPv6 } = require("node:net");
+const { WriteQueue } = require("./writeQueue");
 /**
  * Движок не принимает пустые файлы списков: при пустом ipset-exclude-user.txt
  * запуск падает с «cannot access ipset file … / failed to register ipset» (код 1).
@@ -145,8 +146,12 @@ function validateIp(entry) {
         }
         return null;
     }
-    if (IPV6_PATTERN.test(entry))
+    const [address, mask, extra] = entry.split("/");
+    if (extra === undefined && !address.includes("%") && isIPv6(address)) {
+        if (mask !== undefined && (!/^\d{1,3}$/.test(mask) || Number(mask) > 128))
+            return "маска IPv6 вне диапазона 0-128";
         return null;
+    }
     return "не похоже на IP-адрес или подсеть";
 }
 function validateDomain(entry) {
@@ -157,6 +162,7 @@ function validateDomain(entry) {
     return null;
 }
 class ListManager {
+    writes = new WriteQueue();
     listsDir;
     constructor(options) {
         this.listsDir = node_path_1.default.join(options.projectRoot, "runtime", "lists");
@@ -221,17 +227,26 @@ class ListManager {
         const userText = info.userPath === null ? "" : visibleUserText(await this.readText(info.userPath));
         return { info, text, userText };
     }
-    async saveUser(id, content) {
+    saveUser(id, content) {
+        return this.writes.run(() => this.saveUserNow(id, content));
+    }
+    async saveUserNow(id, content) {
         const definition = definitionById(id);
         if (definition.userFileName === null) {
             throw new Error(`Список «${definition.title}» нельзя редактировать`);
         }
         const result = this.validateEntries(definition.kind, content);
+        if (!result.lines.length && result.warnings.length)
+            throw new Error(`Нет корректных записей. Список сохранён без изменений: ${result.warnings[0]}`);
+        const previous = await this.readText(node_path_1.default.join(this.listsDir, definition.userFileName));
         await this.writeUser(definition, result.lines);
         const info = await this.buildInfo(definition);
-        return { info, warnings: result.warnings, restartRequired: result.lines.length > 0 };
+        return { info, warnings: result.warnings, restartRequired: normalizeLines(previous).join("\n") !== result.lines.join("\n") };
     }
-    async add(id, rawContent, options = {}) {
+    add(id, rawContent, options = {}) {
+        return this.writes.run(() => this.addNow(id, rawContent, options));
+    }
+    async addNow(id, rawContent, options) {
         const definition = definitionById(id);
         if (definition.userFileName === null) {
             throw new Error(`Список «${definition.title}» нельзя редактировать`);
@@ -261,8 +276,10 @@ class ListManager {
             seen.add(key);
             accepted.push(entry);
         }
+        if (options.clear === true && !accepted.length)
+            throw new Error("Нет корректных записей для замены. Список оставлен без изменений.");
         const lines = options.clear === true ? accepted : [...existing, ...accepted];
-        await this.writeUser(definition, lines);
+        if (accepted.length) await this.writeUser(definition, lines);
         const info = await this.buildInfo(definition);
         return {
             added: accepted.length,
@@ -272,7 +289,7 @@ class ListManager {
             invalidEntries: invalidExamples,
             info,
             userText: lines.length > 0 ? `${lines.join("\n")}\n` : "",
-            restartRequired: true,
+            restartRequired: existing.join("\n") !== lines.join("\n"),
         };
     }
     async writeUser(definition, lines) {
@@ -324,8 +341,9 @@ class ListManager {
         try {
             return await (0, promises_1.readFile)(filePath, "utf8");
         }
-        catch {
-            return "";
+        catch (error) {
+            if (error.code === "ENOENT") return "";
+            throw error;
         }
     }
 }

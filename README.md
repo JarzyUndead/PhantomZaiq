@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/RELEASE_NOTES_v3.1.0.md"><img src="https://img.shields.io/badge/version-3.1.0-a06be8?style=for-the-badge" alt="version" /></a>
+  <a href="docs/RELEASE_NOTES_v3.1.5.md"><img src="https://img.shields.io/badge/version-3.1.5-a06be8?style=for-the-badge" alt="version" /></a>
   <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-a06be8?style=for-the-badge&logo=windows11&logoColor=white" alt="Windows" />
   <a href="https://github.com/zaibat228/Zaiq"><img src="https://img.shields.io/badge/fork%20of-Zaiq-a06be8?style=for-the-badge" alt="fork of Zaiq" /></a>
   <a href="https://github.com/bol-van/zapret2"><img src="https://img.shields.io/badge/zapret2-v1.0.9-a06be8?style=for-the-badge" alt="zapret2" /></a>
@@ -15,7 +15,7 @@
 
 **PhantomZaiq** — форк приложения **Zaiq** для Windows 10/11 x64: авто-обход DPI-блокировок для сайтов и игр на движке **zapret2 v1.0.9** (winws2 + WinDivert), встроенный **Telegram-прокси** (TgWsProxy), управление обходом на роутере по SSH, современный интерфейс на React + TypeScript и подробная сетевая диагностика.
 
-[**Скачать последнюю версию**](https://github.com/JarzyUndead/PhantomZaiq/releases/latest) · [Что нового в 3.1.0](docs/RELEASE_NOTES_v3.1.0.md) · [Changelog](docs/CHANGELOG.md) · [Техническая документация](docs/TECHNICAL.md) · [Участие](CONTRIBUTING.md)
+[**Скачать последнюю версию**](https://github.com/JarzyUndead/PhantomZaiq/releases/latest) · [Что нового в 3.1.5](docs/RELEASE_NOTES_v3.1.5.md) · [Changelog](docs/CHANGELOG.md) · [Техническая документация](docs/TECHNICAL.md) · [Участие](CONTRIBUTING.md)
 
 > **Разработчик форка:** [JarzyUndead](https://github.com/JarzyUndead)
 > **Оригинальный проект:** Zaiq — автор [Andrey Morozov (andmz)](https://github.com/zaibat228) · [GitHub](https://github.com/zaibat228/Zaiq) · [Telegram-канал Zaiq](https://t.me/+Jg22yTt0EhwyMjli)
@@ -23,7 +23,17 @@
 
 ---
 
-## 🆕 Что нового в 3.1.0
+## 🆕 Что нового в 3.1.5
+
+- **Новый мастер установки** с выбором папки и ярлыков, проверкой свободного места и целостности файлов. При обновлении сохраняются профили, настройки и пользовательские списки.
+- **Уведомления о новых версиях** в окне приложения и в трее. Нажмите «Открыть релиз», чтобы перейти к загрузке. Управление проверкой — в разделе **Параметры → Обновления**.
+- **Оптимизация:** меньше расход памяти при большой истории проверок, быстрее открывается список профилей. Журнал обновляется группами и приостанавливает передачу строк скрытому окну.
+- **Исправления:** восстановление сетевых настроек после остановки, сохранение профилей и списков, проверка снимков и обновление Portable.
+
+При переходе с опубликованной 3.1.0 откройте **Параметры → Обновления → Проверить на GitHub** или [скачайте 3.1.5](https://github.com/JarzyUndead/PhantomZaiq/releases/tag/v3.1.5). Начиная с 3.1.5 приложение само сообщит о следующем стабильном выпуске.
+
+<details>
+<summary>Что было в 3.1.0</summary>
 
 Крупное обновление: в PhantomZaiq перенесены лучшие возможности оригинального **Zaiq 0.7.1** и добавлены улучшения.
 
@@ -37,6 +47,8 @@
 - **Улучшенная проверка доступности:** HealthCheck использует DoH при DNS-подмене (loopback-ответы) и статические IP для Telegram, поддерживает `failFast` для быстрого автоподбора.
 - **Исправлено в 3.1.0:** DoH-резолвер больше не смешивает ответы Cloudflare/Google (с блокируемыми IP `157.240.205.x`) с рабочими IP AdGuard — из-за этого в первом тесте Threads/Instagram/WhatsApp не открывались без VPN; запись `hosts` повторяется при занятости файла (EBUSY), чтобы временный блок гарантированно удалялся после остановки движка; пересобран модуль `healthCheck.js` без дублирования кода.
 
+</details>
+
 <details>
 <summary>Что было в 3.0.0</summary>
 
@@ -47,7 +59,7 @@
 
 </details>
 
-Подробности — в [RELEASE_NOTES_v3.1.0.md](docs/RELEASE_NOTES_v3.1.0.md) и [CHANGELOG.md](docs/CHANGELOG.md).
+Подробности — в [RELEASE_NOTES_v3.1.5.md](docs/RELEASE_NOTES_v3.1.5.md) и [CHANGELOG.md](docs/CHANGELOG.md).
 
 ---
 
@@ -107,8 +119,10 @@
 - Снимки настроек, профилей и списков: ручные и ежедневная автокопия; восстановление из снимка.
 - Проверка целостности файлов по `integrity.json` и SHA-256 `PzMonitor.exe` перед запуском монитора.
 - Проверка SHA-256 скачанного установщика/архива без запуска файла.
+- **Параметры → Обновления → Уведомлять о новых версиях.** По умолчанию PhantomZaiq проверяет стабильные релизы на GitHub через 15 секунд после запуска и каждые 6 часов, включая работу в трее. При ошибке подключения повторяет запрос через 30 минут. Фоновые проверки приостановлены при аварийном запуске и в режимах «Играю» и «Не беспокоить».
+- В открытом окне появляется карточка новой версии, в трее — уведомление Windows и пункт меню. Закрытие карточки скрывает эту версию. Кнопка «Открыть релиз» ведёт на страницу версии. Скачивание и установка выполняются вручную. В параметрах можно создать снимок перед переходом к релизу.
 - **Portable-версия**: обновление и откат скриптом [`scripts/portable_update.py`](scripts/portable_update.py) с сохранением пользовательских данных.
-- Установщик NSIS сохраняет при обновлении `settings.json`, `profiles.json`, `list-auto.txt`, `list-*-user.txt`, `ipset-exclude-user.txt`.
+- Мастер установки сохраняет при обновлении `settings.json`, `profiles.json`, `list-auto.txt`, `list-*-user.txt`, `ipset-exclude-user.txt`. После распаковки он проверяет контрольные суммы установленных файлов приложения.
 
 ---
 
@@ -116,19 +130,19 @@
 
 | Главная | Сеть и диагностика |
 | --- | --- |
-| ![Главная](docs/screenshots/dashboard-3.1.0.png) | ![Сеть](docs/screenshots/network-3.1.0.png) |
+| ![Главная](docs/screenshots/dashboard-3.1.5.png) | ![Сеть](docs/screenshots/network-3.1.5.png) |
 
 | Обрывы связи и Instagram | Журнал обрывов и IPv4/IPv6 |
 | --- | --- |
-| ![Проверка Instagram](docs/screenshots/connection-3.1.0.png) | ![Журнал обрывов](docs/screenshots/outages-3.1.0.png) |
+| ![Проверка Instagram](docs/screenshots/connection-3.1.5.png) | ![Журнал обрывов](docs/screenshots/outages-3.1.5.png) |
 
 | Система и настройки | Настройка главной страницы |
 | --- | --- |
-| ![Система](docs/screenshots/system-3.1.0.png) | ![Редактор главной](docs/screenshots/editor-3.1.0.png) |
+| ![Система](docs/screenshots/system-3.1.5.png) | ![Редактор главной](docs/screenshots/editor-3.1.5.png) |
 
 | Своя обложка на главной | Светлая палитра Arctic |
 | --- | --- |
-| ![Обложка](docs/screenshots/custom-3.1.0.png) | ![Arctic](docs/screenshots/arctic-3.1.0.png) |
+| ![Обложка](docs/screenshots/custom-3.1.5.png) | ![Arctic](docs/screenshots/arctic-3.1.5.png) |
 
 > Скриншоты сделаны автоматическими тестами интерфейса с тестовыми данными (без запуска сетевого движка).
 
@@ -136,14 +150,16 @@
 
 ## 📥 Установка
 
+Уже пользуетесь PhantomZaiq? См. [как обновить установленную или Portable-версию с сохранением данных](docs/RELEASE_NOTES_v3.1.5.md#как-обновиться-с-310).
+
 1. Скачайте последние файлы из [Releases](https://github.com/JarzyUndead/PhantomZaiq/releases/latest):
-   - **`PhantomZaiq-Setup-3.1.0.exe`** — установщик (NSIS, ~103 МБ);
-   - **`PhantomZaiq-Portable-3.1.0.zip`** — Portable-версия (~134 МБ);
+   - [**`PhantomZaiq-Setup-3.1.5.exe`**](https://github.com/JarzyUndead/PhantomZaiq/releases/download/v3.1.5/PhantomZaiq-Setup-3.1.5.exe) — установщик (WPF и NSIS, ~114 МиБ);
+   - [**`PhantomZaiq-Portable-3.1.5.zip`**](https://github.com/JarzyUndead/PhantomZaiq/releases/download/v3.1.5/PhantomZaiq-Portable-3.1.5.zip) — Portable-версия (~147 МиБ);
    - файлы **`.sha256`** — контрольные суммы для проверки.
 2. Запустите установщик, подтвердите UAC, примите лицензию и выберите папку (по умолчанию `C:\Program Files\PhantomZaiq`). Portable распакуйте в отдельную папку с правами записи.
 3. Запустите **PhantomZaiq** (приложение само запросит права администратора — они нужны сетевому движку и драйверу).
 
-> **Требования:** Windows 10/11 x64, права администратора. Сборка не подписана — SmartScreen может показать предупреждение.
+> **Требования:** Windows 10/11 x64, для мастера установки — .NET Framework 4.8 и права администратора. Сборка не подписана — SmartScreen может показать предупреждение.
 
 <p align="center">
   <img src="docs/installer-preview.png" alt="Установщик PhantomZaiq" width="86%" />
@@ -197,7 +213,7 @@
 
 ## 🛠 Сборка из исходников
 
-**Что нужно:** Windows 10/11 x64, Node.js 24+ и npm, Python 3.12+ с Pillow, NSIS 3.11 (ищется в `%LOCALAPPDATA%\Temp\opencode\nsis\nsis-3.11\makensis.exe`, `Program Files\NSIS` или передаётся параметром `-Makensis`), папка с готовой средой Electron (например, установленная копия PhantomZaiq или `Desktop\Zaiq`) для упаковки установщика.
+**Что нужно:** Windows 10/11 x64, .NET Framework 4.8, Node.js 24+ и npm, Python 3.12+ с Pillow, NSIS 3 (для этого выпуска использовалась 3.13; путь к `makensis.exe` можно передать параметром `-Makensis`), папка с готовой средой Electron (например, установленная копия PhantomZaiq) для упаковки установщика.
 
 ```powershell
 # 1. Зависимости
@@ -211,7 +227,7 @@ cd ..
 # 2. Сборка интерфейса, PzMonitor.exe, манифеста целостности, selftest и app.asar
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -NoDeploy
 
-# 3. Тесты интерфейса (14 сценариев Playwright)
+# 3. Тесты интерфейса (20 сценариев Playwright)
 npm --prefix ui test
 
 # 4. Установщик и Portable (режим -Release дополнительно запускает Playwright)
@@ -219,13 +235,13 @@ powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Release -InstalledDi
 
 # 5. Проверка релиза и тесты Portable-обновления
 python scripts\check-release.py
-cd scripts; python -B test_portable_update.py; cd ..
+python -B scripts\test_portable_update.py
 
 # Альтернатива: только пересобрать установщик из готового build\app.asar
 powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1 -SourceInstallDir "C:\путь\к\Electron-среде"
 ```
 
-- `scripts\build.ps1` без `-NoDeploy`/`-Release` дополнительно копирует собранные файлы в `-InstalledDir` (по умолчанию `%USERPROFILE%\Desktop\Zaiq`) и, если доступна, в `Program Files\PhantomZaiq` (там обновление лучше ставить установщиком).
+- `scripts\build.ps1` без `-NoDeploy`/`-Release` дополнительно копирует собранные файлы в `-InstalledDir` (по умолчанию `%USERPROFILE%\Desktop\Zaiq`). Для `Program Files` используйте установщик.
 - Для подписи установщика можно передать `-CertificateThumbprint <отпечаток>` в `build-installer.ps1`; без него сборка не подписана, SHA-256 считается после сборки.
 - Скрытый комплект драйвера пересобирается скриптом `python scripts\build-stealth-driver.py` (в репозитории уже лежат готовые `NetFltr01.dll`, `NetFltr0164.sys`, `zaiq-engine-stealth.exe`).
 - **CI:** [`.github/workflows/windows.yml`](.github/workflows/windows.yml) на каждый push/PR собирает интерфейс, `PzMonitor.exe`, манифест целостности, запускает `selftest` и Playwright, упаковывает `app.asar`. Ручной запуск с `installer=true` собирает установщик на self-hosted runner `phantomzaiq-build` (нужна переменная `PZ_RUNTIME`).
@@ -236,9 +252,10 @@ powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1 -SourceInst
 | --- | --- |
 | `node scripts/selftest.js` | Пресеты и списки, скрытый драйвер, `AutoBypass` (3.0.0), DNS-обход (включая динамические домены), маршрутизация сервисов, быстрый `AutoBypass` (DNS-first, тихий перебор, память сервисов), TikTok, `StrategyTestStore`, роутер, TgWsProxy, preload/main, ребрендинг, версии |
 | `node scripts/workspace-test.js` | Сервисы рабочего стола, настройки, история, обрывы, `connectivity` (стадия `tcp`), профили, снимки, DPAPI |
-| `npm --prefix ui test` | 14 сценариев Playwright с моделью IPC (включая пояснение «IP недоступен», сервисы, DNS-обход и TikTok) |
+| `node --test scripts/regression.test.js` | Регрессионные тесты обновлений, сетевых компонентов, журнала, истории и сохранения данных |
+| `npm --prefix ui test` | Сценарии Playwright с моделью IPC, включая уведомления, настройки и журнал |
 | `python scripts\check-release.py` | SHA-256 установщика и Portable, CRC ZIP, совпадение `app.asar`, `integrity.json` |
-| `python -B scripts\test_portable_update.py` | 6 тестов обновления/отката Portable (3.0.0 → 3.1.0 → 3.0.0) |
+| `python -B scripts\test_portable_update.py` | Обновление и откат Portable (3.1.0 → 3.1.5 → 3.1.0) |
 
 ---
 
@@ -249,7 +266,7 @@ app-extracted/        Electron-часть: main.js, preload.js, services/*, со
 ui/                   Исходники нового интерфейса (React + TypeScript + Vite) и Playwright-тесты
 resources/            Конфигурация (presets.json, targets.json, service-domains.json, dns-bypass.json), списки, Lua-скрипты, движок, драйверы, Xray (TikTok), TgWsProxy, иконки
 router/               zaiq-router (OpenWrt/Entware) и инструкция для кнопки «Роутер»
-installer/            installer.nsi и графика установщика
+installer/            Мастер установки WPF (C# и XAML), сценарий NSIS и графика
 scripts/              Сборка, тесты, Portable-обновление, генерация ассетов, скрытый драйвер
 docs/                 README-графика, скриншоты, CHANGELOG, TECHNICAL, RELEASE_NOTES
 .github/              Workflow CI и шаблоны Issue
@@ -296,7 +313,7 @@ SECURITY.md           Политика безопасности
 
 **PhantomZaiq** is a fork of **Zaiq** by [JarzyUndead](https://github.com/JarzyUndead), based on the original Zaiq by Andrey Morozov (andmz). It provides automatic DPI bypass for websites and games (zapret2 v1.0.9, 25 presets, 17 profiles in the auto-tune candidate order, per-domain auto-hostlist), a hidden WinDivert driver build (`NetFltr01`), a built-in Telegram MTProto-over-WebSocket proxy ([TgWsProxy](https://github.com/Flowseal/tg-ws-proxy) v1.12.0, MIT), a Telegram / X / Instagram domain preset, SSH-based router toggle with router auto-detection, a React + TypeScript UI with seven palettes, and detailed network diagnostics.
 
-**3.1.0 highlights:** ported from the original Zaiq 0.7.1 and improved: DoH/NRPT/hosts DNS bypass (multi-provider Cloudflare/AdGuard/Google DoH with TCP reachability check, automatic rollback, toggle in Settings); 34 service categories and 63 health targets with per-service visibility toggles (disabled services bypass the engine and DNS bypass); one-click TikTok bypass via local Xray with a system PAC for TikTok only; Telegram IP-subnet profile in all presets; 220-domain `list-main.txt`; two-stage fast autopick with saved reports; HealthCheck DoH fallback; DNS-first `AutoBypass` (DoH-resolved reachable IPs added to a dynamic DNS bypass without engine restarts) with quiet candidate cycling (at most 3 candidates, ranked by the last test, per-service profile memory, no protection-off/on notification spam).
+**3.1.5 highlights:** a redesigned installer, notifications for stable releases, faster profile loading, lower memory use with large histories, and fixes for settings recovery and Portable upgrades. Downloads and installation remain manual.
 
 **3.0.0 highlights:** auto-tune rechecks previously learned domains on every engine start and skips strategy search when no resolved IP accepts TCP:443; the Instagram comparison check reports an "IP unreachable" stage; Instagram/Facebook (Meta) domains were added to `list-popular.txt`.
 

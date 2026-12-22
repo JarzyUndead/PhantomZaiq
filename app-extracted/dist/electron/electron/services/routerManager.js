@@ -246,7 +246,9 @@ function parseBypassState(stdout) {
         return false;
     return null;
 }
+const { WriteQueue } = require("./writeQueue");
 class RouterManager {
+    writes = new WriteQueue();
     deps;
     filePath;
     config;
@@ -399,7 +401,10 @@ class RouterManager {
             hasHostKey: this.config.hostKey.length > 0,
         };
     }
-    async configure(patch) {
+    configure(patch) {
+        return this.writes.run(() => this.configureNow(patch));
+    }
+    async configureNow(patch) {
         if(this.locked)throw Error("Настройки роутера заблокированы. Откройте приложение под исходной учётной записью Windows.");
         const current = this.getConfig();
         const record = typeof patch === "object" && patch !== null ? patch : {};
@@ -562,11 +567,17 @@ class RouterManager {
                 finish(reject, error instanceof Error ? error : new Error(String(error)));
             }
         });
-        if (!this.config.hostKey && presentedHash && this.config.host === config.host) {
+        if (!config.hostKey && presentedHash) await this.writes.run(async () => {
+            if (this.locked || this.config.host !== config.host || this.config.port !== config.port) return;
+            if (this.config.hostKey) {
+                if (this.config.hostKey !== presentedHash) throw new Error("SSH-ключ роутера изменился");
+                return;
+            }
             this.config.hostKey = presentedHash;
-            await this.persist();
+            try { await this.persist(); }
+            catch (error) { this.config.hostKey = ""; throw error; }
             this.deps.onLog("info", `Роутер: SSH-ключ ${config.host} сохранён (${presentedHash.slice(0, 16)}…)`);
-        }
+        });
         return result;
     }
     async getStatus(options = {}) {

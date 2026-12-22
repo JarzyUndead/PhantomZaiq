@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path, PureWindowsPath
+import re
 import shutil
 import tempfile
 import uuid
@@ -11,9 +12,9 @@ from zipfile import ZipFile
 
 REQUIRED = ("PhantomZaiq.exe", "resources/portable.flag", "resources/app.asar",
             "resources/core/settings.json", "resources/core/profiles.json")
-DATA = ("core", "portable-data", "tgws/TgWsProxy_data", "runtime/lists/list-auto.txt",
-        "runtime/lists/list-main-user.txt", "runtime/lists/list-exclude-user.txt",
-        "runtime/lists/ipset-exclude-user.txt")
+DATA_DIRS = ("core", "portable-data", "tgws/TgWsProxy_data")
+DATA_FILES = ("runtime/lists/list-auto.txt", "runtime/lists/list-main-user.txt",
+              "runtime/lists/list-exclude-user.txt", "runtime/lists/ipset-exclude-user.txt")
 
 
 def validate(folder):
@@ -23,6 +24,10 @@ def validate(folder):
         raise ValueError(f"Incomplete Portable directory: {folder}")
     if (folder / "resources/portable-data/session-v2").exists():
         raise ValueError("Close Portable normally before updating or restoring.")
+    for relative in DATA_DIRS + DATA_FILES:
+        item = folder / "resources" / relative
+        if item.exists() and (item.is_dir() if relative in DATA_FILES else not item.is_dir()):
+            raise ValueError(f"Unexpected data path type: {item}")
     for root, dirs, files in os.walk(folder, onerror=raise_error):
         for name in dirs + files:
             path = Path(root) / name
@@ -42,8 +47,12 @@ def unpack(archive, expected, staging):
         with ZipFile(stream) as package:
             if len(package.filelist) > 5000 or sum(f.file_size for f in package.filelist) > 2**30:
                 raise ValueError("Package exceeds size limit")
+            names = set()
             for entry in package.filelist:
                 name = entry.filename.replace("\\", "/").removesuffix("/")
+                if name.casefold() in names:
+                    raise ValueError(f"Duplicate archive path: {name}")
+                names.add(name.casefold())
                 parts = name.split("/")
                 if any(not p or p in (".", "..") or p.endswith((" ", ".")) or
                        PureWindowsPath(p).is_reserved() or any(c in p for c in ':*?"<>|')
@@ -76,10 +85,10 @@ def update(current, archive, expected, *, dry_run=False):
         staging = Path(temp) / "app"
         staging.mkdir()
         unpack(archive, expected, staging)
-        for relative in DATA:
+        for relative in DATA_DIRS + DATA_FILES:
             source = current / "resources" / relative
             target = staging / "resources" / relative
-            if source.is_dir():
+            if relative in DATA_DIRS and source.is_dir():
                 shutil.copytree(source, target, dirs_exist_ok=True)
             elif source.is_file():
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -92,7 +101,8 @@ def update(current, archive, expected, *, dry_run=False):
 
 
 def rollback(current, previous):
-    if current.parent.resolve() != previous.parent.resolve() or not previous.name.startswith(current.name + ".previous-"):
+    if (current.parent.resolve() != previous.parent.resolve() or
+            not re.fullmatch(re.escape(current.name) + r"\.previous-[0-9a-f]{12}", previous.name)):
         raise ValueError("Choose a sibling backup created for this Portable folder")
     validate(current)
     validate(previous)

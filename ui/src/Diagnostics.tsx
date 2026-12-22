@@ -3,12 +3,28 @@ import {api,type Check,type EngineStatus,type Info,type LogEntry,type Report} fr
 import {t} from "./language";
 
 const limit=400;
+const timestamps=new WeakMap<LogEntry,string>();
+function logTime(row:LogEntry){
+  let time=timestamps.get(row);
+  if(time===undefined){
+    time=new Date(row.timestamp).toLocaleTimeString();
+    timestamps.set(row,time);
+  }
+  return time;
+}
 const describe=(r:Check)=>[r.key,r.status,r.httpStatus&&`HTTP ${r.httpStatus}`,r.latencyMs!=null&&`${r.latencyMs} ms`,r.error].filter(Boolean).join(" · ");
+function appendNew(rows:LogEntry[],batch:LogEntry[]){
+  // A snapshot requested while a batch was pending may already include some of it.
+  const last=rows.at(-1)?.id??0;
+  const fresh=batch.filter(entry=>entry.id>last);
+  return fresh.length?rows.concat(fresh).slice(-limit):rows;
+}
 
-export default function Diagnostics(){
+export default function Diagnostics({mini}:{mini:boolean}){
   const [info,setInfo]=useState<Info>(),[status,setStatus]=useState<EngineStatus>();
   const [targets,setTargets]=useState(0),[lists,setLists]=useState([0,0]);
   const [entries,setEntries]=useState<LogEntry[]>([]),[level,setLevel]=useState("all"),[query,setQuery]=useState("");
+  const logRequest=useRef(0);
   const [follow,setFollow]=useState(true),log=useRef<HTMLPreElement>(null);
   const [host,setHost]=useState(""),[site,setSite]=useState<Check>(),[report,setReport]=useState<Report>();
   const [message,setMessage]=useState(""),[busy,setBusy]=useState(false);
@@ -17,20 +33,38 @@ export default function Diagnostics(){
     try{await task()}catch(e){setMessage(String(e))}finally{setBusy(false)}
   }
   async function refresh(){
-    const [app,state,config,files,history]=await Promise.all([api.app.info(),api.process.status(),api.targets.list(),api.lists.list(),api.logs.list(limit)]);
+    const [app,state,config,files]=await Promise.all([api.app.info(),api.process.status(),api.targets.list(),api.lists.list()]);
     setInfo(app);setStatus(state);setTargets(config.targets.length);
-    setLists([files.filter(f=>f.exists).length,files.length]);setEntries(history.entries.slice(-limit));
+    setLists([files.filter(f=>f.exists).length,files.length]);
+  }
+  async function refreshLog(){
+    const id=++logRequest.current;
+    const history=await api.logs.list(limit);
+    if(id===logRequest.current)setEntries(rows=>appendNew(history.entries.slice(-limit),rows));
   }
   useEffect(()=>{
     const off=api.process.onStatus(setStatus);
-    const unsubscribe=api.logs.onEntry(row=>setEntries(rows=>rows.concat(row).slice(-limit)));
     void run(refresh);
-    return ()=>{off();unsubscribe()};
+    return off;
   },[]);
+  useEffect(()=>{
+    if(mini)return;
+    let unsubscribe:(()=>void)|undefined;
+    const stop=()=>{logRequest.current++;unsubscribe?.();unsubscribe=undefined};
+    const change=()=>{
+      if(document.hidden){stop();return}
+      if(unsubscribe)return;
+      unsubscribe=api.logs.onBatch(batch=>setEntries(rows=>appendNew(rows,batch)));
+      refreshLog().catch(e=>setMessage(String(e)));
+    };
+    document.addEventListener("visibilitychange",change);
+    change();
+    return ()=>{stop();document.removeEventListener("visibilitychange",change)};
+  },[mini]);
   const lines=useMemo(()=>{
     const search=query.trim().toLowerCase();
-    return entries.filter(row=>(level==="all"||row.level===level)&&`${row.stream} ${row.message}`.toLowerCase().includes(search))
-      .map(row=>`${new Date(row.timestamp).toLocaleTimeString()}  ${row.level}  ${row.stream}  ${row.message}`).join("\n");
+    return entries.filter(row=>(level==="all"||row.level===level)&&(!search||`${row.stream} ${row.message}`.toLowerCase().includes(search)))
+      .map(row=>`${logTime(row)}  ${row.level}  ${row.stream}  ${row.message}`).join("\n");
   },[entries,query,level]);
   useEffect(()=>{if(follow&&log.current)log.current.scrollTop=log.current.scrollHeight},[follow,lines]);
   const checks:[string,boolean,string?][]=[
@@ -56,7 +90,7 @@ export default function Diagnostics(){
       {status?.error&&<p role="alert">{status.error}</p>}
       {status&&checks.map(([name,ok,detail])=><div key={name} className="editor-row"><span><b className={ok?"check-ok":"check-warning"}>{ok?"✓":"!"}</b> {name}</span>{detail}</div>)}
       <div className="pz-btn-row">
-        <button className="pz-btn" disabled={busy} onClick={()=>run(refresh)}>{t("Обновить","Refresh")}</button>
+        <button className="pz-btn" disabled={busy} onClick={()=>run(async()=>{await Promise.all([refresh(),refreshLog()])})}>{t("Обновить","Refresh")}</button>
         <button className="pz-btn" disabled={busy||!info} onClick={copy}>{t("Копировать отчёт","Copy report")}</button>
         <button className="pz-btn" disabled={busy} onClick={()=>run(()=>api.app.openFolder("engine"))}>{t("Папка движка","Engine folder")}</button>
         <button className="pz-btn" disabled={busy} onClick={()=>{
@@ -92,7 +126,10 @@ export default function Diagnostics(){
           {["all","info","warn","error"].map(v=><option key={v} value={v}>{v==="all"?t("Все","All"):v}</option>)}
         </select>
         <label><input type="checkbox" checked={follow} onChange={e=>setFollow(e.target.checked)}/> {t("Автопрокрутка","Follow log")}</label>
-        <button className="pz-btn" disabled={busy} onClick={()=>run(async()=>{await api.logs.clear();setEntries([])})}>{t("Очистить журнал","Clear log")}</button>
+        <button className="pz-btn" disabled={busy} onClick={()=>run(async()=>{
+          logRequest.current++;
+          await api.logs.clear();setEntries([]);await refreshLog();
+        })}>{t("Очистить журнал","Clear log")}</button>
       </div>
       <pre ref={log} className="system-log">{lines||t("Нет записей","No entries")}</pre>
     </section>

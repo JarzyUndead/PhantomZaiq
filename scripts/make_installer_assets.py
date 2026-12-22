@@ -1,143 +1,69 @@
-"""Генерирует графику и лицензию для установщика PhantomZaiq (фиолетовый стиль)."""
+"""Compose the installer artwork from the project's original icon, at 2x DPI."""
+from math import sin, pi
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageChops
+from random import Random
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
-FORK = Path(__file__).resolve().parent.parent
-OUT = FORK / "installer"
-OUT.mkdir(exist_ok=True)
-ART = FORK / "resources" / "assets" / "icon.png"
-if not ART.exists():
-    ART = FORK / "app-extracted" / "dist" / "renderer" / "assets" / "logo-mark-B9eUfk3-.png"
-
-FONT_BOLD = r"C:\Windows\Fonts\segoeuib.ttf"
-FONT_REG = r"C:\Windows\Fonts\segoeui.ttf"
-FONT_SEMI = r"C:\Windows\Fonts\seguisb.ttf"
+ROOT = Path(__file__).resolve().parents[1]
+S = 4
+W, H = 352 * S, 540 * S
 
 
-def font(path, size):
-    for p in (path, FONT_BOLD, FONT_REG):
-        try:
-            return ImageFont.truetype(p, size)
-        except Exception:
-            continue
-    return ImageFont.load_default()
+def disc(draw, x, y, radius, color):
+    draw.ellipse(((x-radius)*S, (y-radius)*S, (x+radius)*S, (y+radius)*S), fill=color)
 
 
-def lerp(a, b, t):
-    return int(round(a + (b - a) * t))
+def artwork():
+    rng = Random(31)
+    dark = Image.new("RGB", (W, H), "#0d0c19")
+    for x, y, radius, color in [(70, 0, 100, "#231644"), (192, 196, 132, "#462488"),
+                                 (0, 300, 58, "#48228d"), (356, 122, 54, "#6632aa"),
+                                 (325, 534, 86, "#1c1441")]:
+        light = Image.new("RGB", dark.size)
+        disc(ImageDraw.Draw(light), x, y, radius, color)
+        dark = ImageChops.add(dark, light.filter(ImageFilter.GaussianBlur(radius * S * .73)))
+    stars = ImageDraw.Draw(dark, "RGBA")
+    for _ in range(310):
+        x, y = rng.randrange(352), rng.randrange(540)
+        if y < 338 or x < 42 or x > 310:
+            disc(stars, x, y, rng.uniform(.14, .9), (229, 216, 255, rng.randint(55, 205)))
+    for radius in (135, 146, 174):
+        stars.ellipse(((176-radius)*S, (190-radius)*S, (176+radius)*S, (190+radius)*S),
+                      outline=(208, 186, 255, 54), width=2)
+    for i in range(26):
+        line = []
+        for x in range(0, W+4, 4):
+            u = x / W
+            y = 247 - 68*u + 32*sin(u*pi*2.7 + i*.027) + (i-12)*2.1*sin(u*6+1.6)
+            line.append((x, int(y*S)))
+        stars.line(line, (201, 168, 255, 44 + int(55 * (i/25)**3)), 2)
 
-
-def gradient_bg(w, h, top=(26, 15, 46), bottom=(8, 5, 15)):
-    img = Image.new("RGB", (w, h))
-    px = img.load()
-    for y in range(h):
-        t = y / max(1, h - 1)
-        c = tuple(lerp(top[i], bottom[i], t) for i in range(3))
-        for x in range(w):
-            px[x, y] = c
-    return img
-
-
-def add_glow(img, cx, cy, radius, color=(160, 107, 232), strength=70):
-    w, h = img.size
-    glow = Image.new("RGB", (w, h), (0, 0, 0))
-    gd = ImageDraw.Draw(glow)
-    gd.ellipse([cx - radius, cy - radius, cx + radius, cy + radius], fill=color)
-    glow = glow.filter(ImageFilter.GaussianBlur(radius * 0.55)).point(lambda p: int(p * strength / 255))
-    img.paste(ImageChops.add(img.convert("RGB"), glow))
-
-
-def rounded_art(size, radius_ratio=0.22):
-    art = Image.open(ART).convert("RGBA").resize((size, size), Image.LANCZOS)
-    mask = Image.new("L", (size, size), 0)
-    d = ImageDraw.Draw(mask)
-    r = int(size * radius_ratio)
-    d.rounded_rectangle([0, 0, size - 1, size - 1], radius=r, fill=255)
-    out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    out.paste(art, (0, 0), mask)
-    return out
-
-
-def draw_center(draw, y, text, fnt, fill, width):
-    box = draw.textbbox((0, 0), text, font=fnt)
-    tw = box[2] - box[0]
-    draw.text(((width - tw) // 2, y), text, font=fnt, fill=fill)
-
-
-def make_welcome():
-    w, h = 164, 314
-    img = gradient_bg(w, h).convert("RGBA")
-    add_glow(img, 82, 86, 90, color=(120, 70, 210), strength=120)
-    add_glow(img, 30, 250, 80, color=(80, 45, 150), strength=80)
-    art = rounded_art(132)
-    img.alpha_composite(art, ((w - 132) // 2, 20))
-    draw = ImageDraw.Draw(img)
-    # тонкая фиолетовая рамка вокруг арта
-    draw.rounded_rectangle([(w - 132) // 2, 20, (w - 132) // 2 + 131, 151], radius=29, outline=(160, 107, 232, 110), width=1)
-    draw_center(draw, 170, "PhantomZaiq", font(FONT_BOLD, 17), (245, 243, 255), w)
-    draw_center(draw, 197, "авто-обход сайтов и игр", font(FONT_REG, 9), (196, 181, 253), w)
-    draw.line([(30, 220), (134, 220)], fill=(160, 107, 232, 90), width=1)
-    draw_center(draw, 234, "РАЗРАБОТЧИК ФОРКА", font(FONT_REG, 6), (143, 127, 174), w)
-    draw_center(draw, 246, "JarzyUndead", font(FONT_BOLD, 11), (233, 213, 255), w)
-    draw_center(draw, 266, "github.com/JarzyUndead", font(FONT_REG, 7), (167, 139, 250), w)
-    draw_center(draw, 288, "на базе Zaiq · © Andrey Morozov (andmz)", font(FONT_REG, 6), (130, 116, 158), w)
-    img.convert("RGB").save(OUT / "welcome.bmp", "BMP")
-
-
-def make_header():
-    w, h = 150, 57
-    img = gradient_bg(w, h, top=(24, 14, 44), bottom=(11, 7, 20)).convert("RGBA")
-    add_glow(img, 28, 28, 40, color=(140, 90, 230), strength=110)
-    art = rounded_art(44)
-    img.alpha_composite(art, (6, (h - 44) // 2))
-    draw = ImageDraw.Draw(img)
-    draw.text((56, 13), "PhantomZaiq", font=font(FONT_BOLD, 11), fill=(245, 243, 255))
-    draw.text((56, 30), "fork by JarzyUndead", font=font(FONT_REG, 7), fill=(196, 181, 253))
-    draw.line([(0, h - 1), (w, h - 1)], fill=(160, 107, 232), width=1)
-    img.convert("RGB").save(OUT / "header.bmp", "BMP")
-
-
-def rtf_escape(text):
-    out = []
-    for ch in text:
-        if ch in "\\{}":
-            out.append("\\" + ch)
-        elif ch == "\n":
-            out.append("\\par\n")
-        elif ord(ch) < 128:
-            out.append(ch)
-        else:
-            code = ord(ch)
-            if code > 32767:
-                code -= 65536
-            out.append(f"\\u{code}?")
-    return "".join(out)
-
-
-def make_license():
-    text = (FORK / "resources" / "assets" / "license.txt").read_text(encoding="utf-8")
-    paragraphs = [p.strip() for p in text.replace("\r\n", "\n").split("\n\n") if p.strip()]
-    body_parts = []
-    for i, p in enumerate(paragraphs):
-        esc = rtf_escape(p)
-        if i <= 2:
-            body_parts.append("{\\b\\fs20 " + esc + "\\par}\\par\n")
-        else:
-            body_parts.append("{\\fs18 " + esc + "\\par}\\par\n")
-    rtf = (
-        "{\\rtf1\\ansi\\ansicpg1251\\deff0{\\fonttbl{\\f0\\fnil\\fcharset204 Segoe UI;}}"
-        "{\\colortbl;\\red160\\green107\\blue232;\\red226\\green232\\blue240;\\red148\\green163\\blue184;}"
-        "\\viewkind4\\uc1\\pard\\cf2\\f0\\fs18\n" + "".join(body_parts) + "}"
-    )
-    (OUT / "license.rtf").write_text(rtf, encoding="ascii")
-
-
-def main():
-    make_welcome()
-    make_header()
-    make_license()
-    print("installer assets generated in", OUT)
+    # Feather away the icon's original square frame, retaining its fine wisps.
+    ghost = Image.open(ROOT / "resources/assets/icon.png").convert("RGB")
+    mask = Image.new("L", ghost.size)
+    ImageDraw.Draw(mask).rounded_rectangle((60, 58, 454, 449), radius=87, fill=255)
+    mask = mask.filter(ImageFilter.GaussianBlur(12))
+    ghost = Image.composite(ghost, Image.new("RGB", ghost.size), mask)
+    ghost = ghost.crop((38, 38, 474, 474)).resize((252*S, 252*S), Image.Resampling.LANCZOS)
+    layer = Image.new("RGB", dark.size)
+    layer.paste(ghost, (50*S, 64*S))
+    shade = Image.new("L", dark.size)
+    disc(ImageDraw.Draw(shade), 176, 190, 110, 228)
+    dark = Image.composite(Image.new("RGB", dark.size, "#080418"), dark, shade.filter(ImageFilter.GaussianBlur(18*S)))
+    dark = ImageChops.screen(dark, layer)
+    for x, y, r in [(52, 94, 4), (271, 79, 2), (303, 261, 5), (89, 306, 3), (310, 32, 2)]:
+        light = Image.new("RGB", (30*S, 30*S))
+        disc(ImageDraw.Draw(light), 15, 15, r, "#b46aff")
+        box = ((x-15)*S, (y-15)*S, (x+15)*S, (y+15)*S)
+        dark.paste(ImageChops.screen(dark.crop(box), light.filter(ImageFilter.GaussianBlur(r*S))), box)
+        draw = ImageDraw.Draw(dark)
+        draw.line(((x-r)*S, y*S, (x+r)*S, y*S), "#eadbff", 3)
+        draw.line((x*S, (y-r)*S, x*S, (y+r)*S), "#eadbff", 3)
+        disc(draw, x, y, 1, "white")
+    return dark.resize((W//2, H//2), Image.Resampling.LANCZOS)
 
 
 if __name__ == "__main__":
-    main()
+    stage = ROOT / "installer/stage"
+    stage.mkdir(exist_ok=True)
+    artwork().save(stage / "art.png")

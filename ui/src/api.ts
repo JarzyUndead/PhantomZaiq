@@ -1,6 +1,6 @@
 export type Prefs = {
   cards:string;glow:number;cover:string;
-  startInTray:boolean;softwareRendering:boolean;
+  startInTray:boolean;softwareRendering:boolean;autoUpdates:boolean;
   palette:string;
   accent:string; compact:boolean; eco:boolean; shortcut:string; games:string;
   startAt:string; stopAt:string; autoBackup:boolean; opacity:number;vpnPause:boolean;watchSeconds:number;idleMinutes:number;
@@ -27,7 +27,7 @@ export type TikTokState={phase:"off"|"starting"|"connected"|"error";enabled:bool
 export type ProfileTestReport={startedAt:string;finishedAt:string;cancelled:boolean;results:Score[]};
 export type Reaction={enabled:boolean;intervalMs:number;failureThreshold:number;action:"notify"|"restart"|"restart-and-notify";cooldownMs:number};
 export type ReactionState={settings:Reaction;running:boolean;lastCheckAt:string|null;consecutiveFailures:number;lastActionAt:string|null;lastAction:string|null};
-export type LogEntry={timestamp:string;level:string;stream:string;message:string};
+export type LogEntry={id:number;timestamp:string;level:string;stream:string;message:string};
 export type Check={category:string;key:string;status:string;latencyMs:number|null;httpStatus:number|null;error?:string};
 export type Report={passed:number;failed:number;total:number;durationMs:number;results:Check[]};
 type Off = ()=>void;
@@ -45,14 +45,17 @@ export type Incident={start:number;reason:Failure;vpn:boolean|null};
 export type Watch={mode:"watching"|"paused"|"off";last:{at:number;replies:number}|null;current:Incident|null;history:(Incident&{end:number;interrupted:boolean})[]};
 type API = {
   app:{info:()=>Promise<Info>;onTrayCommand:(fn:(message:string)=>void)=>Off;window:{hide:()=>Promise<void>;release:()=>Promise<void>};
+    updateNotice:()=>Promise<Release|null>;onUpdate:(fn:(info:Release|null)=>void)=>Off;dismissUpdate:(tag:string)=>Promise<void>;
     createShortcut:()=>Promise<{exists:boolean;path:string}>;
     openFolder:(folder:"lists"|"engine"|"project")=>Promise<void>;release:()=>Promise<Release>;openExternal:(url:string)=>Promise<void>};
   settings:{get:()=>Promise<SettingsData>;save:(patch:Partial<SettingsData>)=>Promise<SettingsData>;onChange:(fn:(data:SettingsData)=>void)=>Off};
   autoReaction:{onAction:(fn:(message:string)=>void)=>Off;state:()=>Promise<ReactionState>;configure:(patch:Reaction)=>Promise<ReactionState>;checkNow:()=>Promise<Report>};
   process:{status:()=>Promise<EngineStatus>;cleanup:()=>Promise<{actions:string[];status:EngineStatus}>;onStatus:(fn:(status:EngineStatus)=>void)=>Off};
   targets:{list:()=>Promise<{targets:ServiceTarget[]}>};
-  logs:{list:(limit:number)=>Promise<{entries:LogEntry[]}>;clear:()=>Promise<void>;onEntry:(fn:(row:LogEntry)=>void)=>Off};
+  logs:{list:(limit:number)=>Promise<{entries:LogEntry[]}>;clear:()=>Promise<void>;onEntry:(fn:(row:LogEntry)=>void)=>Off;
+    onBatch:(fn:(rows:LogEntry[])=>void)=>Off};
   profiles:{onTestProgress:(fn:(p:Progress)=>void)=>Off;list:()=>Promise<Profile[]>;
+    editor:()=>Promise<{profiles:Profile[];presets:Preset[]}>;
     clone:(id:string,name:string)=>Promise<Profile>;update:(id:string,patch:Omit<Profile,"id"|"builtin">)=>Promise<Profile>;
     remove:(id:string)=>Promise<void>;cancelTest:()=>Promise<void>;lastTest:()=>Promise<ProfileTestReport|null>;
     test:(ids:string[],options:{timeoutMs:number;settleMs:number})=>Promise<{results:Score[];cancelled:boolean}>};

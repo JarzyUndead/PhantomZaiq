@@ -111,11 +111,24 @@ var StrategyTester = class {
   isRunning() {
     return this.running;
   }
-  cancel() {
+  cancel({stopEngine = false} = {}) {
     this.cancelRequested = true;
+    if (stopEngine) this.skipRestore = true;
   }
   async run(profileIds, options = {}) {
     if (this.running) throw new Error("\u0410\u0432\u0442\u043E\u043F\u043E\u0434\u0431\u043E\u0440 \u0443\u0436\u0435 \u0432\u044B\u043F\u043E\u043B\u043D\u044F\u0435\u0442\u0441\u044F");
+    // Reserve the comparison before the first await. Two IPC calls can arrive together.
+    this.running = true;
+    this.cancelRequested = false;
+    this.skipRestore = false;
+    try {
+      return await this.runExclusive(profileIds, options);
+    } finally {
+      this.running = false;
+      this.deps.processManager.emitStatus();
+    }
+  }
+  async runExclusive(profileIds, options) {
     const all = await this.deps.profiles.list();
     const wanted = profileIds && profileIds.length > 0 ? new Set(profileIds) : null;
     const candidates = wanted ? all.filter((profile) => wanted.has(profile.id)) : all.filter((profile) => profile.builtin);
@@ -129,18 +142,19 @@ var StrategyTester = class {
     const requestedKeys = options.targetKeys && options.targetKeys.length > 0 ? new Set(options.targetKeys) : null;
     const fastKeys = new Set(FAST_TARGET_KEYS);
     const selectedTargets = requestedKeys ? allTargetsConfig.targets.filter((target) => requestedKeys.has(target.key)) : allTargetsConfig.targets.filter((target) => target.kind !== "ping" && fastKeys.has(target.key));
+    if (requestedKeys && !selectedTargets.length) throw new Error("Выбранные цели проверки недоступны");
     const targets = selectedTargets.length > 0 ? selectedTargets : allTargetsConfig.targets;
     const selectedKeys = new Set(targets.map((target) => target.key));
     const stage1Keys = requestedKeys ? [] : FAST_STAGE_KEYS.filter((key) => selectedKeys.has(key));
     const targetsConfig = { ...allTargetsConfig, targets };
     const stage1Set = new Set(stage1Keys);
-    this.running = true;
-    this.cancelRequested = false;
-    this.deps.processManager.setHoldCleanup(true);
     const initial = await this.deps.processManager.getStatus();
+    if (initial.state === "starting" || initial.state === "stopping")
+      throw new Error("Дождитесь завершения запуска или остановки движка");
     const startedAt = (/* @__PURE__ */ new Date()).toISOString();
     const results = [];
-    let holdReleased = false;
+    let attempted = false;
+    this.deps.processManager.setHoldCleanup(true);
     try {
       for (let index = 0; index < candidates.length; index += 1) {
         if (this.cancelRequested) break;
@@ -161,10 +175,17 @@ var StrategyTester = class {
           state: "running"
         });
         try {
-          await this.deps.processManager.start(profile.id);
+          if (this.cancelRequested) break;
+          attempted = true;
+          const launched = await this.deps.processManager.start(profile.id);
+          if (launched.state !== "running")
+            throw new Error(launched.error || "Движок не запустился");
           if (!this.cancelRequested) await sleep(settleMs);
           let report = null;
           if (!this.cancelRequested) {
+            const active = this.deps.processManager.currentStatus?.() ?? launched;
+            if (active.state !== "running" || active.profileId !== profile.id)
+              throw new Error(active.error || "Движок остановился или сменил профиль");
             if (stage1Keys.length >= 3) {
               const stage1Targets = targets.filter((target) => stage1Set.has(target.key));
               const stage1Report = await this.deps.healthCheck.check(
@@ -200,6 +221,9 @@ var StrategyTester = class {
               report = fillSkipped(report, targets, "\u043D\u0435 \u043F\u0440\u043E\u0432\u0435\u0440\u044F\u043B\u043E\u0441\u044C: \u0434\u043E\u0441\u0442\u0438\u0433\u043D\u0443\u0442 \u043B\u0438\u043C\u0438\u0442 \u043E\u0448\u0438\u0431\u043E\u043A");
             }
           }
+          const after = this.deps.processManager.currentStatus?.();
+          if (!this.cancelRequested && after && (after.state !== "running" || after.profileId !== profile.id))
+            throw new Error(after.error || "Во время проверки изменился активный профиль");
           const result = {
             profileId: profile.id,
             profileName: profile.name,
@@ -244,12 +268,9 @@ var StrategyTester = class {
       }
     } finally {
       try {
-        if (initial.state === "running" && initial.profileId !== null) {
-          await this.deps.processManager.start(initial.profileId);
-        } else {
-          this.deps.processManager.setHoldCleanup(false);
-          holdReleased = true;
-          await this.deps.processManager.stop();
+        if (attempted && !this.skipRestore && initial.state === "running" && initial.profileId) {
+          const restored = await this.deps.processManager.start(initial.profileId);
+          if (restored.state !== "running") throw Error(restored.error || "Движок не запустился");
         }
       } catch (error) {
         this.deps.onLog(
@@ -257,9 +278,13 @@ var StrategyTester = class {
           `\u0410\u0432\u0442\u043E\u043F\u043E\u0434\u0431\u043E\u0440: \u043D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0432\u043E\u0441\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u044C \u0438\u0441\u0445\u043E\u0434\u043D\u043E\u0435 \u0441\u043E\u0441\u0442\u043E\u044F\u043D\u0438\u0435 \u2014 ${error instanceof Error ? error.message : String(error)}`
         );
       } finally {
-        if (!holdReleased) this.deps.processManager.setHoldCleanup(false);
-        this.running = false;
-        this.deps.processManager.emitStatus();
+        this.deps.processManager.setHoldCleanup(false);
+        if (attempted && !this.skipRestore) {
+          if (initial.state !== "running" || !initial.profileId)
+            await this.deps.processManager.stop();
+          else if (this.deps.processManager.currentStatus?.().state !== "running")
+            await this.deps.processManager.runAfterStop?.();
+        }
       }
     }
     return {

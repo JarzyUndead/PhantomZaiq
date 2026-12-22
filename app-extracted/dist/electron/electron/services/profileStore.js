@@ -4,24 +4,28 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ProfileStore = void 0;
-const node_fs_1 = require("node:fs");
 const promises_1 = require("node:fs/promises");
 const node_path_1 = __importDefault(require("node:path"));
 const config_1 = require("../config");
 const legacyIds_1 = require("../legacyIds");
+const { WriteQueue } = require("./writeQueue");
 /**
  * Профили Zaiq: встроенные (по одному на каждый пресет из config/presets.json) и
  * пользовательские копии с отредактированным набором стратегий.
  */
 class ProfileStore {
+    writes = new WriteQueue();
     projectRoot;
     filePath;
     constructor(options) {
         this.projectRoot = options.projectRoot;
         this.filePath = node_path_1.default.join(options.projectRoot, "core", "profiles.json");
     }
-    async list() {
-        const presets = (0, config_1.loadPresets)(this.projectRoot);
+    async builtinCatalog() {
+        // Compare the actual bytes, including after an external restore with the same timestamp.
+        const bytes = await promises_1.readFile(node_path_1.default.join(this.projectRoot, "config", "presets.json"));
+        if (this.catalog?.bytes.equals(bytes)) return this.catalog;
+        const presets = config_1.parsePresets(JSON.parse(bytes.toString("utf8")));
         const groupOrder = {
             base: 0,
             alt: 1,
@@ -33,13 +37,32 @@ class ProfileStore {
             const rank = (groupOrder[a.group] ?? 99) - (groupOrder[b.group] ?? 99);
             return rank !== 0 ? rank : a.name.localeCompare(b.name, "ru");
         });
-        const builtins = ordered.map((preset) => this.builtinProfile(preset));
-        const custom = await this.readCustom();
-        const validCustom = custom.filter((profile) => {
-            const preset = presets.presets.find((item) => item.id === profile.basePresetId);
-            return preset !== undefined && this.filterEnabled(preset, profile.enabledProfiles).length > 0;
-        });
-        return [...builtins, ...validCustom.map((profile) => ({ ...profile, builtin: false }))];
+        const byPreset = new Map(presets.presets.map(preset => [preset, this.builtinProfile(preset)]));
+        const profiles = ordered.map(preset => byPreset.get(preset));
+        const bases = [...byPreset.values()];
+        const names = new Map();
+        for (const base of bases) {
+            if (!names.has(base.id)) names.set(base.id, new Set(base.enabledProfiles));
+        }
+        const catalog = {bytes, profiles, bases, names};
+        this.catalog = bytes.length <= 1024 * 1024 ? catalog : undefined;
+        return catalog;
+    }
+    async list(view) {
+        const [catalog, custom] = await Promise.all([this.builtinCatalog(), this.readCustom()]);
+        // The caller can edit a returned profile. Never expose the cached arrays.
+        const profiles = catalog.profiles.map(p => ({...p, enabledProfiles:[...p.enabledProfiles]}));
+        for (const profile of custom) {
+            const enabled = catalog.names.get(profile.basePresetId);
+            if (enabled && profile.enabledProfiles.some(name => enabled.has(name)))
+                profiles.push({...profile, builtin:false});
+        }
+        if (view !== "editor") return profiles;
+        // The editor only needs names, in the original order, without engine arguments.
+        const presets = catalog.bases.map(p => ({
+            id:p.id, name:p.name, profiles:p.enabledProfiles.map(name => ({name})),
+        }));
+        return {profiles, presets};
     }
     async has(id) {
         return (await this.list()).some((profile) => profile.id === id);
@@ -68,12 +91,15 @@ class ProfileStore {
             args: this.buildArgs(preset, enabled),
         };
     }
-    async importCopies(data) {
+    importCopies(data) {
+        return this.writes.run(() => this.importCopiesNow(data));
+    }
+    async importCopiesNow(data) {
         if (data?.version !== 1 || !Array.isArray(data.profiles) || !data.profiles.length ||
             data.profiles.length>100 || JSON.stringify(data).length>512000)
             throw Error("Ожидается файл с 1–100 профилями PhantomZaiq");
         const presets = (0,config_1.loadPresets)(this.projectRoot);
-        const current = await this.readCustom();
+        const current = await this.readCustom(true);
         const planned = [...current];
         for(const raw of data.profiles){
             const p=parseStoredProfile(raw);
@@ -89,7 +115,10 @@ class ProfileStore {
         await this.persist(planned);
         return planned.length-current.length;
     }
-    async clone(baseId, name) {
+    clone(baseId, name) {
+        return this.writes.run(() => this.cloneNow(baseId, name));
+    }
+    async cloneNow(baseId, name) {
         const plans = await this.list();
         const base = plans.find((profile) => profile.id === baseId);
         if (!base)
@@ -109,13 +138,16 @@ class ProfileStore {
             createdAt: now,
             updatedAt: now,
         };
-        const custom = await this.readCustom();
+        const custom = await this.readCustom(true);
         custom.push(stored);
         await this.persist(custom);
         return { ...stored, builtin: false };
     }
-    async update(id, patch) {
-        const custom = await this.readCustom();
+    update(id, patch) {
+        return this.writes.run(() => this.updateNow(id, patch));
+    }
+    async updateNow(id, patch) {
+        const custom = await this.readCustom(true);
         const index = custom.findIndex((profile) => profile.id === id);
         if (index === -1)
             throw new Error("Встроенные профили нельзя редактировать — создайте копию");
@@ -150,8 +182,11 @@ class ProfileStore {
         await this.persist(custom);
         return { ...updated, builtin: false };
     }
-    async remove(id) {
-        const custom = await this.readCustom();
+    remove(id) {
+        return this.writes.run(() => this.removeNow(id));
+    }
+    async removeNow(id) {
+        const custom = await this.readCustom(true);
         const next = custom.filter((profile) => profile.id !== id);
         if (next.length === custom.length) {
             throw new Error("Встроенные профили нельзя удалить");
@@ -203,22 +238,24 @@ class ProfileStore {
         }
         throw new Error("Не удалось создать идентификатор профиля");
     }
-    async readCustom() {
-        if (!(0, node_fs_1.existsSync)(this.filePath))
-            return [];
+    async readCustom(forWrite = false) {
         try {
             const raw = JSON.parse(await (0, promises_1.readFile)(this.filePath, "utf8"));
             if (!isRecord(raw) || !Array.isArray(raw["profiles"]))
-                return [];
+                throw new Error("Некорректный формат profiles.json");
             const result = [];
             for (const item of raw["profiles"]) {
                 const profile = parseStoredProfile(item);
                 if (profile)
                     result.push(profile);
+                else if (forWrite)
+                    throw new Error("Повреждён профиль в profiles.json");
             }
             return result;
         }
-        catch {
+        catch (error) {
+            if (forWrite && error.code !== "ENOENT")
+                throw new Error("Не удалось прочитать profiles.json. Восстановите файл из снимка перед изменением профилей.", {cause: error});
             return [];
         }
     }

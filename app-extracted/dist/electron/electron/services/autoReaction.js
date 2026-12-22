@@ -36,6 +36,7 @@ class AutoReaction {
     settings;
     timer = null;
     checking = false;
+    revision = 0;
     consecutiveFailures = 0;
     lastCheckAt = null;
     lastActionAt = null;
@@ -63,6 +64,7 @@ class AutoReaction {
         };
     }
     configure(patch) {
+        this.revision++;
         const interval=this.settings.intervalMs;
         this.settings = mergeSettings(this.settings, patch);
         if (interval!==this.settings.intervalMs && this.timer!==null)
@@ -86,6 +88,8 @@ class AutoReaction {
         this.deps.onLog("info", "Авто-реакция включена");
     }
     stop() {
+        this.revision++;
+        this.consecutiveFailures = 0;
         if (this.timer === null)
             return;
         clearInterval(this.timer);
@@ -97,8 +101,10 @@ class AutoReaction {
             throw new Error("Проверка сети уже выполняется");
         }
         this.checking = true;
+        const revision = this.revision;
         try {
             const report = await this.deps.healthCheck.check(this.deps.loadTargets());
+            if (revision !== this.revision) return report;
             this.lastCheckAt = new Date().toISOString();
             if (report.failed > 0) {
                 this.consecutiveFailures += 1;
@@ -107,10 +113,10 @@ class AutoReaction {
             else {
                 this.consecutiveFailures = 0;
             }
-            if (this.settings.enabled && !this.deps.paused?.() &&
+            if (this.timer && this.settings.enabled && !this.deps.paused?.() &&
                 this.consecutiveFailures >= this.settings.failureThreshold &&
                 this.cooldownPassed()) {
-                await this.react(report);
+                await this.react(report, revision);
             }
             return report;
         }
@@ -118,7 +124,7 @@ class AutoReaction {
             this.checking = false;
         }
     }
-    async react(report) {
+    async react(report, revision) {
         const message = `Недоступно целей: ${report.failed} из ${report.total}`;
         this.lastActionAt = new Date().toISOString();
         this.lastAction = message;
@@ -128,7 +134,7 @@ class AutoReaction {
         }
         if (this.settings.action === "restart" || this.settings.action === "restart-and-notify") {
             const status = await this.deps.processManager.getStatus();
-            if(this.deps.paused?.())return;
+            if(revision !== this.revision || !this.timer || this.deps.paused?.())return;
             if (status.state !== "running") {
                 this.deps.onLog("warn", "Авто-реакция: процесс не запущен, перезапуск пропущен");
                 return;

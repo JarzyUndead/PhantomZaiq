@@ -12,6 +12,8 @@ const node_child_process_1 = require("node:child_process");
 const node_net_1 = require("node:net");
 const node_util_1 = require("node:util");
 const execFileAsync = (0, node_util_1.promisify)(node_child_process_1.execFile);
+const { WriteQueue } = require("./writeQueue");
+const { localPids } = require("./localProcesses");
 const APP_NAME = "TgWsProxy";
 const PROCESS_NAME = "TgWsProxy.exe";
 const DEFAULT_PORT = 1443;
@@ -47,6 +49,9 @@ function isPortOpen(host, port, timeoutMs = 600) {
     });
 }
 class TgWsProxyManager {
+    writes = new WriteQueue();
+    operations = new WriteQueue();
+    closing = false;
     deps;
     exePath;
     dirPath;
@@ -81,25 +86,34 @@ class TgWsProxyManager {
         };
     }
     async load() {
-        try {
-            if ((0, node_fs_1.existsSync)(this.settingsPath)) {
-                const raw = JSON.parse(await (0, promises_1.readFile)(this.settingsPath, "utf8"));
-                this.settings = this.normalizeSettings(raw);
-            }
-            else {
-                this.settings = { ...DEFAULTS };
-            }
+        // Status polling and startup may arrive together. Generate a secret only once.
+        if (!this.initialization) {
+            this.initialization = this.loadOnce().catch(error => {
+                this.initialization = null;
+                throw error;
+            });
         }
-        catch {
+        await this.initialization;
+        return { ...this.settings };
+    }
+    async loadOnce() {
+        try {
+            const raw = JSON.parse(await (0, promises_1.readFile)(this.settingsPath, "utf8"));
+            this.settings = this.normalizeSettings(raw);
+        }
+        catch (error) {
+            if (error.code !== "ENOENT") throw new Error("Не удалось прочитать настройки Telegram-прокси", {cause: error});
             this.settings = { ...DEFAULTS };
         }
         if (!this.settings.secret) {
             this.settings.secret = (0, node_crypto_1.randomBytes)(16).toString("hex");
+            await this.persistSettings();
         }
-        await this.persistSettings();
-        return { ...this.settings };
     }
-    async persistSettings() {
+    persistSettings() {
+        return this.writes.run(() => this.writeSettings());
+    }
+    async writeSettings() {
         await (0, promises_1.mkdir)(node_path_1.default.dirname(this.settingsPath), { recursive: true });
         const tempPath = `${this.settingsPath}.tmp`;
         await (0, promises_1.writeFile)(tempPath, `${JSON.stringify(this.settings, null, 2)}\n`, "utf8");
@@ -139,24 +153,8 @@ class TgWsProxyManager {
         return `tg://proxy?server=127.0.0.1&port=${this.settings.port}&secret=dd${this.settings.secret}`;
     }
     async findPids() {
-        if (process.platform !== "win32")
-            return [];
-        try {
-            const { stdout } = await execFileAsync("tasklist", ["/FI", `IMAGENAME eq ${PROCESS_NAME}`, "/FO", "CSV", "/NH"], { windowsHide: true, timeout: 4000 });
-            const pids = [];
-            for (const line of stdout.split(/\r?\n/)) {
-                const match = line.match(/^"[^"]+","(\d+)"/);
-                if (match?.[1]) {
-                    const pid = Number.parseInt(match[1], 10);
-                    if (Number.isInteger(pid) && pid > 0)
-                        pids.push(pid);
-                }
-            }
-            return pids;
-        }
-        catch {
-            return [];
-        }
+        if (this.child?.pid && this.child.exitCode === null) return [this.child.pid];
+        return localPids(this.exePath);
     }
     async getStatus() {
         await this.load();
@@ -208,12 +206,17 @@ class TgWsProxyManager {
             if (!(await isPortOpen("127.0.0.1", port, 300)))
                 return port;
         }
-        return startPort;
+        throw new Error("Нет свободного порта для Telegram-прокси");
     }
-    async start() {
+    start() {
+        return this.operations.run(() => this.startNow());
+    }
+    async startNow() {
         await this.load();
+        if (this.closing) return this.getStatus();
         if (!(0, node_fs_1.existsSync)(this.exePath)) {
-            this.deps.onLog("error", "Telegram-прокси: не найден файл tgws/TgWsProxy.exe");
+            this.lastError = "Telegram-прокси: не найден файл tgws/TgWsProxy.exe";
+            this.deps.onLog("error", this.lastError);
             return await this.emitStatus();
         }
         let pids = await this.findPids();
@@ -235,6 +238,7 @@ class TgWsProxyManager {
         }
         await this.ensureSetup();
         await this.persistSettings();
+        if (this.closing) return this.getStatus();
         this.logAttached = false;
         this.lastError = null;
         const child = (0, node_child_process_1.spawn)(this.exePath, ["--portable"], {
@@ -246,30 +250,43 @@ class TgWsProxyManager {
         this.child = child;
         this.spawnedByUs = true;
         child.on("error", (error) => {
+            if (this.child !== child) return;
             this.lastError = `Ошибка запуска TgWsProxy: ${error.message}`;
             this.deps.onLog("error", `Telegram-прокси: ${this.lastError}`);
             this.child = null;
-            void this.emitStatus();
+            this.spawnedByUs = false;
+            void this.emitStatus().catch(error => this.deps.onLog("warn", error.message));
         });
         child.on("exit", (code) => {
-            if (this.child === child)
-                this.child = null;
-            if (this.settings.enabled) {
+            if (this.child !== child) return;
+            this.child = null;
+            this.spawnedByUs = false;
+            if (this.settings.enabled && !this.closing && !this.stopping) {
                 this.lastError = `Процесс TgWsProxy неожиданно завершился (код ${code ?? "?"})`;
                 this.deps.onLog("warn", `Telegram-прокси: ${this.lastError}`);
             }
-            void this.emitStatus();
+            void this.emitStatus().catch(error => this.deps.onLog("warn", error.message));
         });
         // Ждём, пока порт начнёт слушаться (обычно 1-3 секунды).
         for (let i = 0; i < 20; i += 1) {
             await sleep(250);
+            if (this.child !== child || this.closing) break;
             if (await isPortOpen("127.0.0.1", this.settings.port, 250))
                 break;
         }
-        this.deps.onLog("info", `Telegram-прокси: запущен на 127.0.0.1:${this.settings.port} (TgWsProxy 1.12.0)`);
-        return await this.emitStatus();
+        const status = await this.emitStatus();
+        if (status.state === "running")
+            this.deps.onLog("info", `Telegram-прокси: запущен на 127.0.0.1:${this.settings.port} (TgWsProxy 1.12.0)`);
+        return status;
     }
-    async stop(options = {}) {
+    stop(options = {}) {
+        return this.operations.run(async () => {
+            this.stopping = true;
+            try { return await this.stopNow(options); }
+            finally { this.stopping = false; }
+        });
+    }
+    async stopNow(options) {
         await this.load();
         if (options.persist !== false) {
             this.settings.enabled = false;
@@ -285,13 +302,6 @@ class TgWsProxyManager {
                     // процесс мог уже завершиться
                 }
             }
-            // Добиваем оставшиеся дочерние процессы bootloader'а, если есть.
-            try {
-                await execFileAsync("taskkill", ["/IM", PROCESS_NAME, "/T", "/F"], { windowsHide: true, timeout: 4000 });
-            }
-            catch {
-                // уже нет процессов
-            }
             await sleep(200);
         }
         this.child = null;
@@ -301,10 +311,10 @@ class TgWsProxyManager {
         return await this.emitStatus();
     }
     async shutdown() {
-        if (!this.spawnedByUs) {
-            return await this.getStatus();
-        }
-        return await this.stop({ persist: false });
+        this.closing = true;
+        await this.operations.pending;
+        await this.writes.pending;
+        if (this.spawnedByUs) return this.stop({persist: false});
     }
     async toggle(desired) {
         await this.load();
@@ -365,7 +375,7 @@ class TgWsProxyManager {
         if (!status.running) {
             status = await this.start();
         }
-        if (!status.running) {
+        if (status.state !== "running") {
             throw new Error(status.message || "Не удалось запустить Telegram-прокси");
         }
         const link = this.getLink();

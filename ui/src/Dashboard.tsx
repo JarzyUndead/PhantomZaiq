@@ -1,10 +1,14 @@
-import {useEffect,useState} from "react";
+import {memo,useCallback,useEffect,useRef,useState} from "react";
 import {t} from "./language";
 import {ChevronDown,Music2,Power,RefreshCw,RotateCw} from "lucide-react";
 import {History,Integrations,useEngine,useNotices} from "pz-legacy";
 import {api,type Category,type Info,type Point,type Prefs,type TikTokState} from "./api";
 import {ServicesModal} from "./ServiceVisibility";
 import {categoriesFromTargets,type ServiceCategoryVisual} from "./services";
+
+// Up to 72 samples × all service categories. Proxy progress, settings and
+// unrelated status changes do not change the chart.
+const HistoryChart=memo(History);
 
 function Uptime({start,mini}:{start:string;mini:boolean}){
   const [now,setNow]=useState(Date.now);
@@ -34,8 +38,13 @@ export default function Dashboard({onNavigate,paused,mini,prefs}:{onNavigate:(id
   const [disabled,setDisabled]=useState<string[]>([]);
   const [categories,setCategories]=useState<ServiceCategoryVisual[]>(()=>categoriesFromTargets([]));
   const [servicesOpen,setServicesOpen]=useState(false),[servicesBusy,setServicesBusy]=useState(false);
-  const [tiktok,setTiktok]=useState<TikTokState>(),[tiktokBusy,setTiktokBusy]=useState(false);
-  const fail=(e:unknown)=>notices.push("error",t("Не удалось выполнить действие","Action failed"),String(e));
+  const [tiktok,setTiktok]=useState<TikTokState>(),[tiktokBusy,setTiktokBusy]=useState<"open"|"disable">();
+  const proxyRequest=useRef(0);
+  const fail=useCallback((e:unknown)=>notices.push("error",t("Не удалось выполнить действие","Action failed"),String(e)),[notices]);
+  const clearHistory=useCallback(()=>{
+    if(confirm(t("Очистить историю доступности?","Clear availability history?")))
+      api.history.clear().then(()=>{setPoints([]);setCount(0);setManual(undefined)}).catch(fail);
+  },[fail]);
   useEffect(()=>{
     let mounted=true;
     let revision=0;
@@ -47,14 +56,21 @@ export default function Dashboard({onNavigate,paused,mini,prefs}:{onNavigate:(id
       }).catch(fail);
     };
     const off=api.history.onPoint(()=>{refresh();setManual(undefined)});
-    const offSettings=api.settings.onChange(s=>setDisabled(Array.isArray(s?.disabledCategories)?s.disabledCategories:[]));
-    const offTikTok=api.tiktok.onState(s=>{if(s&&typeof s==="object")setTiktok(s)});
+    let settingsChanged=false, proxyChanged=false;
+    const offSettings=api.settings.onChange(s=>{
+      settingsChanged=true;
+      setDisabled(Array.isArray(s?.disabledCategories)?s.disabledCategories:[]);
+    });
+    const offTikTok=api.tiktok.onState(s=>{
+      proxyChanged=true;
+      if(s&&typeof s==="object")setTiktok(s);
+    });
     document.addEventListener("visibilitychange",refresh);
     refresh();
     api.app.info().then(data=>{if(mounted)setInfo(data)}).catch(fail);
     api.targets.list().then(r=>{if(mounted)setCategories(categoriesFromTargets(r?.targets))}).catch(()=>{});
-    api.settings.get().then(s=>{if(mounted)setDisabled(Array.isArray(s?.disabledCategories)?s.disabledCategories:[])}).catch(()=>{});
-    api.tiktok.state().then(s=>{if(mounted&&s&&typeof s==="object")setTiktok(s)}).catch(()=>{});
+    api.settings.get().then(s=>{if(mounted&&!settingsChanged)setDisabled(Array.isArray(s?.disabledCategories)?s.disabledCategories:[])}).catch(fail);
+    api.tiktok.state().then(s=>{if(mounted&&!proxyChanged&&s&&typeof s==="object")setTiktok(s)}).catch(fail);
     engine.reloadProfiles().catch(fail);
     return ()=>{mounted=false;off();offSettings();offTikTok();document.removeEventListener("visibilitychange",refresh)};
   },[]);
@@ -67,13 +83,16 @@ export default function Dashboard({onNavigate,paused,mini,prefs}:{onNavigate:(id
     }catch(e){fail(e)}finally{setServicesBusy(false)}
   }
   async function tiktokAction(action:"open"|"disable"){
-    if(tiktokBusy)return;
-    setTiktokBusy(true);
+    if(tiktokBusy==="disable"||tiktokBusy===action)return;
+    const request=++proxyRequest.current;
+    setTiktokBusy(action);
     try{
       const next=action==="open"?await api.tiktok.open():await api.tiktok.disable();
+      if(request!==proxyRequest.current)return;
       if(next&&typeof next==="object")setTiktok(next);
       if(action==="open"&&next?.phase==="error")notices.push("error",t("TikTok не подключился","TikTok did not connect"),next.error??"");
-    }catch(e){fail(e)}finally{setTiktokBusy(false)}
+    }catch(e){if(request===proxyRequest.current)fail(e)}
+    finally{if(request===proxyRequest.current)setTiktokBusy(undefined)}
   }
   async function check(){
     setChecking(true);
@@ -98,7 +117,7 @@ export default function Dashboard({onNavigate,paused,mini,prefs}:{onNavigate:(id
   const time=last?new Date(last.at).toLocaleTimeString("ru-RU"):"";
   const state=status?.state??"loading";
   const title=({running:t("Защита включена","Protection on"),starting:t("Включение…","Starting…"),stopping:t("Остановка…","Stopping…"),stopped:t("Защита выключена","Protection off"),error:t("Ошибка запуска","Start failed")} as Record<string,string>)[state]??t("Проверка…","Checking…");
-  const wait=busy||!settings||!status||state==="starting"||state==="stopping";
+  const wait=busy||servicesBusy||!settings||!status||state==="starting"||state==="stopping";
   const own=profiles.filter(p=>!p.builtin).length;
   const warnings=[
     info&&!info.isAdmin&&t("Для запуска драйвера могут потребоваться права администратора.","The driver may require administrator privileges."),
@@ -110,7 +129,7 @@ export default function Dashboard({onNavigate,paused,mini,prefs}:{onNavigate:(id
   const pair=visible.filter(key=>key!=="extras");
   const paired=pair.length===2&&visible[1]!=="extras";
   const glow=prefs?.glow??50;
-  return <div className="flex flex-col gap-4" data-idle-blocked={checking||wait}>
+  return <div className="flex flex-col gap-4" data-idle-blocked={checking||wait||servicesOpen||!!tiktokBusy} data-locked={servicesBusy}>
     <section className="pz-hero relative overflow-hidden" data-cover={!!prefs?.cover} style={{"--glow":glow/100,"--cover":prefs?.cover?`url("${prefs.cover}")`:"none"} as React.CSSProperties}>
       <button className="power-button" data-active={active} disabled={wait} aria-label={active?t("Выключить","Turn off"):t("Включить","Turn on")} onClick={()=>engine.toggle().catch(fail)}>
         {wait?<RefreshCw className="animate-spin"/>:<Power strokeWidth={1.6}/>}
@@ -154,8 +173,9 @@ export default function Dashboard({onNavigate,paused,mini,prefs}:{onNavigate:(id
           <small>{statusText}</small>
         </div>
         <div className="tiktok-actions">
-          {connected&&<button className="pz-btn" disabled={tiktokBusy} onClick={()=>tiktokAction("disable")}>{t("Выключить","Disable")}</button>}
-          <button className="pz-btn primary" disabled={tiktokBusy||starting||paused} onClick={()=>tiktokAction("open")}>
+          {(connected||starting||failed)&&<button className="pz-btn" disabled={tiktokBusy==="disable"} onClick={()=>tiktokAction("disable")}>
+            {starting?t("Отменить","Cancel"):t("Выключить","Disable")}</button>}
+          <button className="pz-btn primary" disabled={!!tiktokBusy||starting||paused} onClick={()=>tiktokAction("open")}>
             {starting?t("Подбор сервера…","Picking server…"):connected?t("Открыть TikTok","Open TikTok"):failed?t("Повторить","Retry"):t("Включить TikTok","Enable TikTok")}
           </button>
         </div>
@@ -165,12 +185,12 @@ export default function Dashboard({onNavigate,paused,mini,prefs}:{onNavigate:(id
       {visible.map(key=>key==="history"?
       <section key={key} className="rounded-2xl pz-dash-history">
         <header><h2>{t("История доступности","Availability history")}</h2></header>
-        <History points={points} onClear={()=>{if(confirm(t("Очистить историю доступности?","Clear availability history?")))api.history.clear().then(()=>{setPoints([]);setCount(0);setManual(undefined)}).catch(fail)}}/>
+        <HistoryChart points={points} onClear={clearHistory}/>
       </section>:key==="services"?
       <section key={key} className="rounded-2xl pz-dash-services">
         <header><h2>{t("Сервисы","Services")}</h2><div className="pz-btn-row">
-          <button className="svc-tune" type="button" onClick={()=>setServicesOpen(true)}>{t("Настроить","Configure")}</button>
-          <button disabled={checking} onClick={check}><RefreshCw size={14} className={checking?"animate-spin":""}/>{checking?t("Проверка…","Checking…"):t("Проверить","Check")}</button>
+          <button className="svc-tune" type="button" disabled={wait||checking||(active&&paused)} onClick={()=>setServicesOpen(true)}>{t("Настроить","Configure")}</button>
+          <button disabled={checking||paused||servicesBusy} onClick={check}><RefreshCw size={14} className={checking?"animate-spin":""}/>{checking?t("Проверка…","Checking…"):t("Проверить","Check")}</button>
         </div></header>
         {!services.length?<p>{t("Нажмите «Проверить», чтобы узнать доступность сервисов.","Press Check to test service availability.")}</p>:<div className="flex">
           {services.map(c=><span key={c.name} className="inline-flex items-center" title={`${c.passed}/${c.total}`}>

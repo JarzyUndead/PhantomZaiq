@@ -42,15 +42,11 @@ if (-not $Makensis) {
 }
 if (-not $Makensis -or -not (Test-Path $Makensis)) { throw "makensis.exe not found. Install NSIS 3 or pass -Makensis <path>" }
 
-Write-Host "[1/6] Generating installer graphics and license..."
-python (Join-Path $scriptsDir "make_installer_assets.py")
-if ($LASTEXITCODE -ne 0) { throw "make_installer_assets.py failed" }
-
-Write-Host "[2/6] Preparing staging directories..."
+Write-Host "[1/6] Preparing staging directories..."
 if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $appStage, (Join-Path $userStage "core"), (Join-Path $userStage "lists") | Out-Null
 
-Write-Host "[3/6] Copying Electron runtime..."
+Write-Host "[2/6] Copying Electron runtime..."
 $rootFiles = @(
     "chrome_100_percent.pak", "chrome_200_percent.pak", "d3dcompiler_47.dll", "ffmpeg.dll",
     "icudtl.dat", "libEGL.dll", "libGLESv2.dll", "LICENSE.electron.txt", "LICENSE.md",
@@ -68,7 +64,7 @@ Copy-Item (Join-Path $SourceInstallDir "locales") (Join-Path $appStage "locales"
 if ($LASTEXITCODE) {throw "Unable to update runtime version"}
 Sign-ReleaseFile (Join-Path $appStage "PhantomZaiq.exe")
 
-Write-Host "[4/6] Copying PhantomZaiq resources..."
+Write-Host "[3/6] Copying PhantomZaiq resources..."
 $appRes = Join-Path $appStage "resources"
 New-Item -ItemType Directory -Force -Path $appRes | Out-Null
 Copy-Item $buildAsar (Join-Path $appRes "app.asar") -Force
@@ -86,6 +82,9 @@ Copy-Item (Join-Path $resSrc "tgws\LICENSE.txt") (Join-Path $tgwsDst "LICENSE.tx
 # User-preserved files: move defaults out of app stage into user stage.
 $listsApp = Join-Path $appRes "runtime\lists"
 $listsUser = Join-Path $userStage "lists"
+Get-ChildItem -LiteralPath $listsApp -File | Where-Object {
+    $_.Name -match '(-active\.txt|\.(log|tmp|bak))$'
+} | Remove-Item -Force
 foreach ($f in @("list-auto.txt", "list-main-user.txt", "list-exclude-user.txt", "ipset-exclude-user.txt")) {
     $src = Join-Path $listsApp $f
     if (-not (Test-Path $src)) { throw "Missing default user list: $src" }
@@ -100,7 +99,19 @@ foreach ($f in @("settings.json", "profiles.json")) {
     Copy-Item $src (Join-Path $userStage "core\$f") -Force
 }
 
-Write-Host "[5/6] Compiling installer with makensis..."
+Write-Host "[4/6] Compiling NSIS worker..."
+# Only remove files shipped by this installer. Leave user data and unrelated files alone.
+$deleteCommands = @(
+    foreach ($item in (Get-ChildItem -LiteralPath $appStage -Recurse -File)) {
+        $relative = $item.FullName.Substring($appStage.Length + 1).Replace('$', '$$')
+        'Delete "$INSTDIR\' + $relative + '"'
+    }
+    foreach ($item in (Get-ChildItem -LiteralPath $appStage -Recurse -Directory | Sort-Object { $_.FullName.Length } -Descending)) {
+        $relative = $item.FullName.Substring($appStage.Length + 1).Replace('$', '$$')
+        'RMDir "$INSTDIR\' + $relative + '"'
+    }
+)
+$deleteCommands | Set-Content -LiteralPath (Join-Path $stageDir "uninstall-files.nsh") -Encoding UTF8
 $distDir = Join-Path $forkDir "dist"
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 Push-Location $installerDir
@@ -111,6 +122,11 @@ try {
 finally {
     Pop-Location
 }
+
+Write-Host "[5/6] Embedding the installer, artwork and license in the WPF wizard..."
+Sign-ReleaseFile (Join-Path $stageDir "install.exe")
+& "$scriptsDir\build-wizard.ps1"
+if ($LASTEXITCODE) { throw 'Wizard build failed' }
 
 Write-Host "[6/6] Result:"
 $out = Join-Path $distDir "PhantomZaiq-Setup-$version.exe"

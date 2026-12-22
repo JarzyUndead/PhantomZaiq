@@ -25,6 +25,28 @@ function subscribe(channel, callback) {
         electron_1.ipcRenderer.removeListener(channel, listener);
     };
 }
+let logReaders = 0;
+// Several components request the same data in one React commit. Share only
+// synchronous reads in this turn, never a result across an awaited edit.
+const reads = new Map();
+function readOnce(channel) {
+    if (!reads.has(channel)) {
+        reads.set(channel, invoke(channel));
+        queueMicrotask(() => reads.delete(channel));
+    }
+    return reads.get(channel);
+}
+function onLogBatch(callback) {
+    const off = subscribe(ipcChannels_1.IpcChannels.logsEntryEvent, callback);
+    if (++logReaders === 1) electron_1.ipcRenderer.send(ipcChannels_1.IpcChannels.logsWatch, true);
+    let active = true;
+    return () => {
+        if (!active) return;
+        active = false;
+        off();
+        if (--logReaders === 0) electron_1.ipcRenderer.send(ipcChannels_1.IpcChannels.logsWatch, false);
+    };
+}
 const api = {
     desktop: {
         get: () => invoke("desktop:get"),
@@ -52,6 +74,9 @@ const api = {
     platform: process.platform,
     app: {
         release: () => invoke("workspace:release"),
+        updateNotice: () => invoke("workspace:notice"),
+        onUpdate: callback => subscribe("workspace:noticeChanged", callback),
+        dismissUpdate: tag => invoke("workspace:dismiss", tag),
         diagnostics: () => invoke("workspace:diagnostics"),
         info: () => invoke(ipcChannels_1.IpcChannels.appInfo),
         openFolder: (folder) => invoke(ipcChannels_1.IpcChannels.appOpenFolder, folder),
@@ -80,7 +105,7 @@ const api = {
         list: () => invoke(ipcChannels_1.IpcChannels.targetsList),
     },
     settings: {
-        get: () => invoke(ipcChannels_1.IpcChannels.settingsGet),
+        get: () => readOnce(ipcChannels_1.IpcChannels.settingsGet),
         save: (patch) => invoke(ipcChannels_1.IpcChannels.settingsSave, patch),
         onChange: (callback) => subscribe(ipcChannels_1.IpcChannels.settingsChangedEvent, callback),
     },
@@ -92,7 +117,8 @@ const api = {
         onStatus: (callback) => subscribe(ipcChannels_1.IpcChannels.processStatusEvent, callback),
     },
     profiles: {
-        list: () => invoke(ipcChannels_1.IpcChannels.profilesList),
+        list: () => readOnce(ipcChannels_1.IpcChannels.profilesList),
+        editor: () => invoke(ipcChannels_1.IpcChannels.profilesList, "editor"),
         clone: (id, name) => invoke(ipcChannels_1.IpcChannels.profilesClone, id, name),
         update: (id, patch) => invoke(ipcChannels_1.IpcChannels.profilesUpdate, id, patch),
         remove: (id) => invoke(ipcChannels_1.IpcChannels.profilesRemove, id),
@@ -111,7 +137,8 @@ const api = {
     logs: {
         list: (limit) => invoke(ipcChannels_1.IpcChannels.logsList, limit),
         clear: () => invoke(ipcChannels_1.IpcChannels.logsClear),
-        onEntry: (callback) => subscribe(ipcChannels_1.IpcChannels.logsEntryEvent, callback),
+        onBatch: onLogBatch,
+        onEntry: callback => onLogBatch(rows => { for (const row of rows) callback(row); }),
     },
     lists: {
         list: () => invoke(ipcChannels_1.IpcChannels.listsList),

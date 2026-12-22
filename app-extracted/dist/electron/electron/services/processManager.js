@@ -9,6 +9,7 @@ const node_fs_1 = require("node:fs");
 const node_path_1 = __importDefault(require("node:path"));
 const node_util_1 = require("node:util");
 const serviceRouting_1 = require("./serviceRouting");
+const { localPids } = require("./localProcesses");
 const execFileAsync = (0, node_util_1.promisify)(node_child_process_1.execFile);
 const LOG_LIMIT = 2000;
 const LOG_CHARS = 1024 * 1024;
@@ -57,7 +58,7 @@ function asExecError(error) {
 }
 async function queryService(name) {
     try {
-        const { stdout } = await execFileAsync("sc", ["query", name], { windowsHide: true });
+        const { stdout } = await execFileAsync("sc", ["query", name], { windowsHide: true, timeout: 4000 });
         return { found: true, running: /RUNNING/i.test(stdout) };
     }
     catch {
@@ -90,6 +91,9 @@ class ProcessManager {
     stdoutBuffer = "";
     stderrBuffer = "";
     holdCleanup = false;
+    startTask = null;
+    stopTask = null;
+    closing = false;
     constructor(options) {
         this.projectRoot = options.projectRoot;
         this.engineDir = node_path_1.default.join(this.projectRoot, "runtime");
@@ -113,11 +117,11 @@ class ProcessManager {
     setHoldCleanup(hold) {
         this.holdCleanup = hold;
     }
-    async runBeforeStart() {
+    async runBeforeStart(signal) {
         if (!this.onBeforeStart)
             return;
         try {
-            await this.onBeforeStart();
+            await this.onBeforeStart(signal);
         }
         catch (error) {
             this.appendLog("warn", "system", `Не удалось выполнить подготовку перед запуском: ${error instanceof Error ? error.message : String(error)}`);
@@ -164,13 +168,36 @@ class ProcessManager {
     async start(profileId) {
         if (this.child && this.getSettings?.()?.gameMode)
             throw new Error("Перезапуск заблокирован режимом «Играю»");
-        if (this.state === "starting" || this.state === "stopping") {
+        if (this.closing || this.startTask || this.stopTask || this.state === "starting" || this.state === "stopping") {
             throw new Error("Процесс находится в переходном состоянии, повторите попытку");
         }
+        this.startController = new AbortController();
+        const {signal} = this.startController;
+        this.startTask = Promise.resolve().then(() => this.startNow(profileId, signal));
+        try {
+            return await this.startTask;
+        } catch (error) {
+            if (!this.child && !signal.aborted) {
+                this.lastError = sanitizeLogMessage(error.message || String(error));
+                this.setState("error");
+                await this.runAfterStop();
+            }
+            throw error;
+        } finally {
+            this.startTask = null;
+            this.startController = null;
+        }
+    }
+    async startNow(profileId, signal) {
         // Останавливаем предыдущий экземпляр, чтобы не было дублей.
+        if (signal.aborted) return this.snapshot();
         if (this.child)
-            await this.stop();
+            await this.stopNow();
+        if (signal.aborted) return this.snapshot();
+        this.lastError = null;
+        this.setState("starting");
         const plan = await this.profiles.resolve(profileId);
+        if (signal.aborted) return this.snapshot();
         const stealth = !!(this.getSettings?.()?.stealthDriver);
         const executablePath = node_path_1.default.join(this.binDir, stealth ? STEALTH_ENGINE : NORMAL_ENGINE);
         if (!(0, node_fs_1.existsSync)(executablePath)) {
@@ -184,6 +211,7 @@ class ProcessManager {
         this.stealthActive = stealth;
         if (!this.holdCleanup) {
             const leftovers = await this.findEnginePids();
+            if (signal.aborted) return this.snapshot();
             this.duplicatePids = leftovers;
             for (const pid of leftovers) {
                 this.appendLog("warn", "system", `${ENGINE_LABEL} уже запущен (PID ${pid}), останавливаю`);
@@ -213,14 +241,15 @@ class ProcessManager {
             this.appendLog("error", "system", this.lastError);
             return this.snapshot();
         }
-        await this.runBeforeStart();
+        if (signal.aborted) return this.snapshot();
+        await this.runBeforeStart(signal);
+        if (signal.aborted) return this.snapshot();
         this.appendLog("info", "system", `Запуск: ${plan.profile.name} (${plan.preset.id}), аргументов: ${args.length}${stealth ? " (скрытый драйвер)" : ""}`);
         this.presetId = plan.preset.id;
         this.presetName = plan.preset.name;
         this.profileId = plan.profile.id;
         this.profileName = plan.profile.name;
         this.lastError = null;
-        this.setState("starting");
         const child = (0, node_child_process_1.spawn)(executablePath, args, {
             cwd: this.binDir,
             windowsHide: true,
@@ -228,22 +257,31 @@ class ProcessManager {
         });
         this.child = child;
         this.attachStreams(child);
+        const launched = new Promise(resolve => {
+            child.once("spawn", () => resolve(true));
+            child.once("error", () => resolve(false));
+        });
         child.on("error", (error) => {
+            if (this.child !== child) return;
             const errno = error;
             const message = errno.code === "EACCES"
                 ? "Недостаточно прав для запуска сетевого движка. Перезапустите PhantomZaiq от имени администратора."
                 : sanitizeLogMessage(error.message);
             this.lastError = message;
             this.appendLog("error", "system", `Ошибка запуска сетевого движка: ${message}`);
-            this.setState("error");
-            void this.runAfterStop();
+            // A failed spawn does not emit exit. A failed kill can leave a live child.
+            if (child.pid === undefined) {
+                this.child = null;
+                this.startedAt = null;
+                this.setState("error");
+            }
         });
         child.on("exit", (code, signal) => {
+            if (this.child !== child) return;
             this.flushStreams();
             this.lastExitCode = code;
             const wasStopping = this.state === "stopping";
-            if (this.child === child)
-                this.child = null;
+            this.child = null;
             this.startedAt = null;
             if (wasStopping) {
                 this.appendLog("info", "system", "Процесс остановлен");
@@ -262,16 +300,34 @@ class ProcessManager {
             this.setState("error");
             void this.runAfterStop();
         });
+        if (!await launched) {
+            await this.runAfterStop();
+            return this.snapshot();
+        }
+        if (this.child !== child || signal.aborted) return this.snapshot();
         this.startedAt = Date.now();
         this.setState("running");
         if (!this.holdCleanup)
             await this.refreshDriver();
         return this.snapshot();
     }
-    async stop() {
+    stop() {
+        if (this.stopTask) return this.stopTask;
+        this.startController?.abort();
+        this.stopTask = Promise.resolve(this.startTask)
+            .catch(() => {})
+            .then(() => this.stopNow())
+            .finally(() => { this.stopTask = null; });
+        return this.stopTask;
+    }
+    shutdown() {
+        this.closing = true;
+        this.setHoldCleanup(false);
+        return this.stop();
+    }
+    async stopNow() {
         const child = this.child;
         if (!child) {
-            await this.killLeftovers();
             this.startedAt = null;
             this.lastError = null;
             this.setState("stopped");
@@ -290,6 +346,11 @@ class ProcessManager {
         if (!finished && child.pid !== undefined) {
             this.appendLog("warn", "system", `${ENGINE_LABEL} не завершился за ${STOP_TIMEOUT_MS} мс, принудительная остановка`);
             await this.killPid(child.pid);
+            if (!await this.raceWithTimeout(exited, STOP_TIMEOUT_MS) && this.child === child) {
+                this.lastError = "Не удалось остановить сетевой движок";
+                this.setState("error");
+                throw new Error(this.lastError);
+            }
         }
         if (this.child === child)
             this.child = null;
@@ -379,9 +440,11 @@ class ProcessManager {
         child.stdout?.setEncoding("utf8");
         child.stderr?.setEncoding("utf8");
         child.stdout?.on("data", (chunk) => {
+            if (this.child !== child) return;
             this.stdoutBuffer = this.consumeLines(this.stdoutBuffer + chunk, "stdout", "info");
         });
         child.stderr?.on("data", (chunk) => {
+            if (this.child !== child) return;
             this.stderrBuffer = this.consumeLines(this.stderrBuffer + chunk, "stderr", "error");
         });
     }
@@ -393,7 +456,8 @@ class ProcessManager {
             if (message)
                 this.appendLog(level, stream, message);
         }
-        return rest;
+        // A subprocess can write an arbitrarily long line without a newline.
+        return rest.length > 8192 ? Buffer.from(rest.slice(0, 8191)).toString() + "…" : rest;
     }
     flushStreams() {
         if (this.stdoutBuffer.trim()) {
@@ -476,38 +540,14 @@ class ProcessManager {
         }
     }
     async findEnginePids() {
-        if (process.platform !== "win32")
-            return [];
-        const pids = new Set();
-        for (const image of ENGINE_IMAGES) {
-            try {
-                const { stdout } = await execFileAsync("tasklist", ["/FI", `IMAGENAME eq ${image}`, "/FO", "CSV", "/NH"], { windowsHide: true });
-                for (const line of stdout.split(/\r?\n/)) {
-                    const match = line.match(/^"[^"]+","(\d+)"/);
-                    if (match?.[1]) {
-                        const pid = Number.parseInt(match[1], 10);
-                        if (Number.isInteger(pid) && pid > 0)
-                            pids.add(pid);
-                    }
-                }
-            }
-            catch {
-                // tasklist недоступен — считаем, что процессов нет.
-            }
-        }
-        return [...pids];
-    }
-    async killLeftovers() {
-        const pids = await this.findEnginePids();
-        this.duplicatePids = pids;
-        for (const pid of pids)
-            await this.killPid(pid);
+        const matches = await Promise.all(ENGINE_IMAGES.map(image => localPids(node_path_1.default.join(this.binDir, image))));
+        return [...new Set(matches.flat())];
     }
     async killPid(pid) {
         if (process.platform !== "win32" || pid <= 0)
             return false;
         try {
-            await execFileAsync("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true });
+            await execFileAsync("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, timeout: 4000 });
             return true;
         }
         catch {

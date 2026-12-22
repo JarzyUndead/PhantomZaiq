@@ -1,4 +1,4 @@
-import {useEffect} from "react";
+import {useEffect,useRef} from "react";
 import {createPortal} from "react-dom";
 import {Check, RotateCcw, X} from "lucide-react";
 import type {ServiceCategoryVisual} from "./services";
@@ -47,23 +47,31 @@ interface ModalProps {
 }
 
 export function ServicesModal({open, categories, disabled, busy, onChange, onClose}: ModalProps) {
+  const dialog=useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+    const previous=document.activeElement;
+    dialog.current?.querySelector("button")?.focus();
+    return () => { if (previous instanceof HTMLElement) previous.focus(); };
+  }, [open]);
   if (!open) return null;
   const disabledSet = new Set(disabled);
   const enabledCount = categories.filter((item) => !disabledSet.has(item.id)).length;
   return createPortal(
     <div className="svc-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <div className="svc-modal" role="dialog" aria-modal="true" aria-labelledby="services-modal-title">
+      <div ref={dialog} className="svc-modal" role="dialog" aria-modal="true" aria-labelledby="services-modal-title" onKeyDown={event=>{
+        if(event.key==="Escape"){event.stopPropagation();onClose();return}
+        if(event.key!=="Tab")return;
+        const controls=event.currentTarget.querySelectorAll<HTMLElement>("button:enabled,input:enabled");
+        const first=controls[0],last=controls[controls.length-1];
+        if(event.shiftKey&&event.target===first){event.preventDefault();last?.focus()}
+        else if(!event.shiftKey&&event.target===last){event.preventDefault();first?.focus()}
+      }}>
         <div className="svc-head">
           <div>
             <h2 id="services-modal-title">{t("Сервисы на главной", "Services on the home page")}</h2>
-            <p>{t(`Включено ${enabledCount} из ${categories.length}. Выключенные скрыты из проверок, а их трафик идёт напрямую — без PhantomZaiq.`,
-              `Enabled ${enabledCount} of ${categories.length}. Disabled services are hidden from checks and go directly, without PhantomZaiq.`)}</p>
+            <p>{t(`Включено ${enabledCount} из ${categories.length}. Выключенные сервисы исключаются из проверок. Изменения сохраняются сразу.`,
+              `Enabled ${enabledCount} of ${categories.length}. Disabled services are excluded from checks. Changes are saved immediately.`)}</p>
           </div>
           <button type="button" className="winbtn" aria-label={t("Закрыть окно сервисов", "Close services window")} onClick={onClose}><X size={16} aria-hidden /></button>
         </div>

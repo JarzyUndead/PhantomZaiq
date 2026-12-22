@@ -8,7 +8,7 @@ const { performance } = require("node:perf_hooks");
 const { Resolver } = require("node:dns/promises");
 const {detect,ConnectionState,checkSites}=require("./connectivity");
 const {Outages,intervals,compareFamilies}=require("./outages");
-const defaults = {cards:"history,services,extras",glow:50,cover:"",startInTray:false,softwareRendering:false,palette:"Phantom",accent:"#b49aff",compact:false,eco:false,shortcut:"",games:"",startAt:"",stopAt:"",autoBackup:true,opacity:100,vpnPause:true,watchSeconds:0,idleMinutes:0};
+const defaults = {cards:"history,services,extras",glow:50,cover:"",startInTray:false,softwareRendering:false,palette:"Phantom",accent:"#b49aff",compact:false,eco:false,shortcut:"",games:"",startAt:"",stopAt:"",autoBackup:true,autoUpdates:true,opacity:100,vpnPause:true,watchSeconds:0,idleMinutes:0};
 
 function normalize(input) {
     const p = {...defaults};
@@ -178,6 +178,7 @@ async function register(electron,services,show,refresh) {
         outages.vpn=state.active;
         const gaming=automatic||services.store.get().gameMode;
         gameSession(gaming);
+        services.updates?.sync();
         outages.set(prefs.watchSeconds,gaming||recovery||exiting);
         const sign=`${state.active}:${state.paused}`;
         if(sign!==lastSign){
@@ -215,6 +216,8 @@ async function register(electron,services,show,refresh) {
     });
     let saving=false;
     services.idleMinutes=()=>prefs.idleMinutes;
+    services.autoUpdates=()=>prefs.autoUpdates&&!recovery&&!exiting&&loaded.state!=="defaults";
+    services.miniWindow=()=>!!bounds;
     services.desktopBusy=()=>saving||busy||checkingPackage||exiting||!!bounds||!!checkingSites||!!comparing;
     handle("save",async(_,patch)=>{
         if(saving)throw Error("Настройки сохраняются");

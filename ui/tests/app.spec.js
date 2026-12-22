@@ -19,12 +19,20 @@ test.beforeEach(async({page})=>{
     window.events=[];
     let sample=0,ping=0;
     const prefs={cards:"history,services,extras",glow:50,cover:"",startInTray:false,softwareRendering:false,palette:"Phantom",accent:"#b49aff",compact:false,eco:false,shortcut:"",games:"",startAt:"",stopAt:"",autoBackup:true,opacity:100,vpnPause:true,watchSeconds:0,idleMinutes:0};
-    window.zaiqAPI=new Proxy({}, {get:(_,group)=>new Proxy({}, {get:(_,key)=>key.startsWith("on")?()=>()=>{}:async(arg,second)=>{
+    prefs.autoUpdates=true;
+    window.logRows=[];
+    window.zaiqAPI=new Proxy({}, {get:(_,group)=>new Proxy({}, {get:(_,key)=>
+      key==="onUpdate"?fn=>{window.showUpdate=fn;return ()=>delete window.showUpdate}:
+      key==="onBatch"?fn=>{window.logBatch=fn;return ()=>delete window.logBatch}:
+      key.startsWith("on")?()=>()=>{}:async(arg,second)=>{
+      if(key==="updateNotice")return null;
+      if(key==="dismissUpdate"){window.events.push("dismiss:"+arg);window.showUpdate(null);return}
       if(key==="get")return group==="desktop"?prefs:settings;
       if(key==="save")return Object.assign(group==="desktop"?prefs:settings,arg);
       if(group==="tiktok"){
         const off={phase:"off",enabled:false,country:null,countryName:null,latencyMs:null,poolSize:0,checked:0,error:null,updatedAt:new Date().toISOString()};
-        if(key==="state"||key==="disable")return off;
+        if(key==="state")return window.__proxyState??off;
+        if(key==="disable")return off;
         if(key==="enable"||key==="open")return {phase:"connected",enabled:true,country:"DE",countryName:"Германия",latencyMs:120,poolSize:2,checked:12,error:null,updatedAt:new Date().toISOString()};
       }
       if(group==="profiles"&&key==="lastTest")return null;
@@ -58,6 +66,7 @@ test.beforeEach(async({page})=>{
       if(group==="autoReaction"&&key==="configure")return {...reaction,settings:arg,running:arg.enabled};
       if(group==="health"&&key==="checkSite")return {key:arg,status:"ok",latencyMs:32,httpStatus:200};
       if(key==="list"&&group==="presets")return {presets:[{id:"1",name:"Base",profiles:[{name:"Base"}]}]};
+      if(key==="editor"&&group==="profiles")return {profiles,presets:[{id:"1",name:"Base",profiles:[{name:"Base"}]}]};
       if(group==="lists"){
         if(key==="list")return [info];
         if(key==="read")return {info,text:"base.example",userText};
@@ -71,7 +80,8 @@ test.beforeEach(async({page})=>{
       if(key==="release")return {version,latest:"v3.0.0",update:true,url:"https://github.com/JarzyUndead/PhantomZaiq/releases/latest"};
       if(key==="openExternal")window.events.push(arg);
       if(key==="list"&&group==="targets")return {targets:[]};
-      if(key==="list"&&group==="logs")return {entries:[]};
+      if(key==="list"&&group==="logs")return {entries:window.logRows.slice(-arg)};
+      if(key==="clear"&&group==="logs"){window.logRows=[];return}
       if(key==="list"&&group==="profiles")return profiles;
       if(key==="clone"){const p={...profiles[0],name:second,id:"2",builtin:false};profiles.push(p);return p}
       if(key==="stop")return {...status,state:"stopped"};
@@ -81,6 +91,41 @@ test.beforeEach(async({page})=>{
   },version);
   await page.goto(url);
   await page.evaluate('const api=window.zaiqAPI,electron_1={ipcRenderer:{on(){},invoke:async()=>({})}},ipcChannels_1={IpcChannels:{}};'+preload.slice(preload.indexOf("function injectRouterWidget")));
+});
+test("the release banner shows the packaged version and remembers dismissal",async({page})=>{
+  const title=page.getByText(`Версия ${version}`,{exact:true});
+  await expect(title).toBeVisible();
+  await page.getByRole("button",{name:"Скрыть нововведения"}).click();
+  await expect(title).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator(".power-button")).toBeVisible();
+  await expect(title).toHaveCount(0);
+});
+test("release notification opens the release only on click; automatic checks are optional",async({page})=>{
+  const url="https://github.com/JarzyUndead/PhantomZaiq/releases/tag/v3.2.0";
+  const notify=()=>page.evaluate(data=>window.showUpdate(data),{version,latest:"v3.2.0",update:true,url});
+  await expect(page.locator(".power-button")).toBeVisible();
+  await notify();
+  const notice=page.locator(".update-notice");
+  await expect(notice).toContainText("v3.2.0");
+  await notice.screenshot({path:`../build/update-notice-${version}.png`,animations:"disabled"});
+  await notice.getByLabel("Скрыть уведомление об этой версии").click();
+  await expect(notice).toHaveCount(0);
+  expect(await page.evaluate(()=>window.events)).toEqual(["dismiss:v3.2.0"]);
+  await notify();
+  await notice.getByText("Открыть релиз").click();
+  await expect(notice).toHaveCount(0);
+  expect(await page.evaluate(()=>window.events)).toEqual(["dismiss:v3.2.0",url,"dismiss:v3.2.0"]);
+  await page.keyboard.press("Control+6");
+  const pref=page.getByLabel("Уведомлять о новых версиях");
+  await expect(pref).toBeChecked();
+  await pref.uncheck();
+  await page.getByText("Сохранить параметры").click();
+  await expect(page.locator("footer output")).toContainText("сохранены");
+  await notify();
+  await expect(notice).toHaveCount(0);
+  await page.getByText("Проверить на GitHub").click();
+  await expect(page.getByText("Создать снимок и открыть релиз")).toBeVisible();
 });
 test("VPN state, partial outage and manual cancellation",async({page})=>{
   await page.getByText("Проверить сеть",{exact:true}).click();
@@ -133,6 +178,37 @@ test("service visibility, DNS bypass and TikTok controls",async({page})=>{
   await main.getByText("Сохранить настройки").click();
   await expect(main.locator("output")).toHaveText("Настройки сохранены");
   expect(await page.evaluate(async()=>(await window.zaiqAPI.settings.get()).dnsBypass)).toBe(false);
+});
+test("the services dialog keeps keyboard focus and returns it on Escape",async({page})=>{
+  const button=page.locator(".svc-tune");
+  await button.click();
+  const modal=page.getByRole("dialog",{name:"Сервисы на главной"});
+  const close=modal.getByLabel("Закрыть окно сервисов");
+  await expect(close).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(modal.getByText("Готово")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(close).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(modal).toHaveCount(0);
+  await expect(button).toBeFocused();
+});
+test("a proxy connection in progress can be cancelled",async({page})=>{
+  await page.addInitScript(()=>{window.__proxyState={phase:"starting",enabled:true}});
+  await page.reload();
+  const card=page.locator(".tiktok-card");
+  await card.getByText("Отменить",{exact:true}).click();
+  await expect(card).toContainText("Включить TikTok");
+});
+test("saving list edits keeps the pending bulk import",async({page})=>{
+  await page.locator("aside nav").getByText("Списки").click();
+  const bulk=page.getByPlaceholder("По одной записи в строке");
+  await bulk.fill("third.example");
+  await page.getByLabel("list-main-user.txt").fill("one.example");
+  await page.locator(".editor").getByText("Сохранить",{exact:true}).click();
+  await expect(page.locator(".editor output")).toHaveText("Список сохранён");
+  await expect(bulk).toHaveValue("third.example");
+  await expect(page.locator(".editor")).toHaveAttribute("data-dirty","true");
 });
 test("connection monitoring is opt-in and IP families are distinguished",async({page})=>{
   await page.locator("aside nav").getByText("Сеть").click();
@@ -202,6 +278,33 @@ test("language persists, release opens after snapshot",async({page})=>{
   await expect(page.locator(".reference details")).toHaveCount(1);
   await page.locator("aside nav").getByText("Network").click();
   await expect(page.getByText("Measure ping")).toBeVisible();
+});
+test("log batches, filtering, mini mode, catch-up and clearing",async({page})=>{
+  await page.locator("aside nav").getByText("Система").click();
+  const log=page.locator(".system-log");
+  await expect(log).toHaveText("Нет записей");
+  await page.evaluate(()=>{
+    const make=(id,level,message)=>({id,level,stream:"system",message,timestamp:new Date().toISOString()});
+    window.logRows=[make(1,"warn","Warning line"),make(2,"info","Ready")];
+    window.logBatch(window.logRows);
+    window.logBatch(window.logRows);
+  });
+  await expect(log).toContainText("Ready");
+  await expect(page.getByText("Журнал · 2/400")).toBeVisible();
+  await page.getByLabel("Уровень").selectOption("warn");
+  await expect(log).not.toContainText("Ready");
+  await page.getByPlaceholder("Поиск по журналу").fill("LINE");
+  await expect(log).toContainText("Warning line");
+  await page.keyboard.press("Control+m");
+  await expect(page.locator(".mini-window")).toBeVisible();
+  await expect.poll(()=>page.evaluate(()=>!!window.logBatch)).toBe(false);
+  await page.evaluate(()=>window.logRows.push({...window.logRows[0],id:3,message:"New line"}));
+  await page.locator(".mini-window button").last().click();
+  await expect(log).toContainText("New line");
+  await page.getByText("Очистить журнал",{exact:true}).click();
+  await expect(log).toHaveText("Нет записей");
+  await page.locator("aside nav").getByText("Главная").click();
+  await expect.poll(()=>page.evaluate(()=>!!window.logBatch)).toBe(false);
 });
 test("system checks, settings, draft guard and license",async({page})=>{
   const main=page.locator("main");

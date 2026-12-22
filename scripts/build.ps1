@@ -37,6 +37,8 @@ Get-ChildItem "$electronDir\electron" -Recurse -Filter "*.js" | ForEach-Object {
 Write-Host "[2/4] Self-test..."
 & node (Join-Path $scriptsDir "selftest.js")
 if ($LASTEXITCODE -ne 0) { throw "Self-test failed" }
+& node --test (Join-Path $scriptsDir "regression.test.js")
+if ($LASTEXITCODE -ne 0) { throw "Regression tests failed" }
 
 Write-Host "[3/4] Packing app.asar..."
 if (Test-Path $appAsar) { Remove-Item $appAsar -Force }
@@ -58,18 +60,20 @@ function Deploy-ToTarget {
     try {
         $running = Get-Process -Name "PhantomZaiq" -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($TargetDir, [System.StringComparison]::OrdinalIgnoreCase) }
         if ($running) {
-            Write-Host "WARNING: PhantomZaiq is running from $TargetDir - close it and re-run (files may be locked)."
+            Write-Host "WARNING: PhantomZaiq is running from $TargetDir - close it and re-run."
+            return $false
         }
 
         Copy-Item $appAsar (Join-Path $targetRes "app.asar") -Force
-        Copy-Item (Join-Path $resDir "config\presets.json") (Join-Path $targetRes "config\presets.json") -Force
-        Copy-Item (Join-Path $resDir "config\targets.json") (Join-Path $targetRes "config\targets.json") -Force
+        foreach ($file in @("presets.json", "targets.json", "profile-names.json", "dns-bypass.json", "service-domains.json")) {
+            Copy-Item (Join-Path $resDir "config\$file") (Join-Path $targetRes "config\$file") -Force
+        }
         # Preserve existing user settings on update; write default only if missing.
         $settingsTarget = Join-Path $targetRes "core\settings.json"
         if (-not (Test-Path $settingsTarget)) {
             Copy-Item (Join-Path $resDir "core\settings.json") $settingsTarget -Force
         }
-        foreach ($file in @("zaiq-engine.exe", "zaiq-engine-stealth.exe", "WinDivert.dll", "WinDivert64.sys", "NetFltr01.dll", "NetFltr0164.sys")) {
+        foreach ($file in @("zaiq-engine.exe", "zaiq-engine-stealth.exe", "WinDivert.dll", "WinDivert64.sys", "NetFltr01.dll", "NetFltr0164.sys", "xray.exe", "XRAY-LICENSE.txt")) {
             Copy-Item (Join-Path $resDir "runtime\bin\$file") (Join-Path $targetRes "runtime\bin\$file") -Force
         }
 
@@ -86,7 +90,9 @@ function Deploy-ToTarget {
         if (-not (Test-Path $autoTarget) -or (Get-Item $autoTarget).Length -eq 0) {
             Copy-Item (Join-Path $resDir "runtime\lists\list-auto.txt") $autoTarget -Force
         }
-        Copy-Item (Join-Path $resDir "runtime\lists\list-popular.txt") (Join-Path $listsTarget "list-popular.txt") -Force
+        foreach ($file in @("list-main.txt", "list-google.txt", "list-popular.txt", "ipset-telegram.txt")) {
+            Copy-Item (Join-Path $resDir "runtime\lists\$file") (Join-Path $listsTarget $file) -Force
+        }
 
         # TgWsProxy (MIT, Flowseal) for the Telegram pill.
         $tgwsTarget = Join-Path $targetRes "tgws"

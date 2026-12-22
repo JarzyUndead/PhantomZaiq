@@ -9,6 +9,7 @@ const node_fs_1 = require("node:fs");
 const node_path_1 = __importDefault(require("node:path"));
 const node_util_1 = require("node:util");
 const ipcChannels_1 = require("./ipcChannels");
+const {LogFeed} = require("./services/logFeed");
 const config_1 = require("./config");
 const autoReaction_1 = require("./services/autoReaction");
 const autoBypass_1 = require("./services/autoBypass");
@@ -35,6 +36,7 @@ let servicesRef = null;
 let emergencyHotkeyLabel = "не зарегистрирована";
 let quitting = false;
 let shutdownStarted = false;
+let shutdownComplete = false;
 let adminCache = null;
 let lastEngineState = "stopped";
 let trayIconActive = null;
@@ -121,6 +123,42 @@ function showNotification(projectRoot, title, body) {
     });
     notification.show();
 }
+function openRelease(services, info) {
+    if (quitting || services.updates.notice !== info) return;
+    void electron_1.shell.openExternal(info.url)
+        .then(() => services.updates.dismiss(info.latest))
+        .catch(() => showNotification(services.projectRoot, "PhantomZaiq", "Не удалось открыть страницу релиза"));
+}
+function notifyUpdate(services, info) {
+    // The full-size React window already displays the actionable notice.
+    if (mainWindow?.isFocused() && !services.miniWindow() && !mainWindow.webContents.getURL().includes("?classic")) return;
+    const title = `Доступно обновление PhantomZaiq ${info.latest}`;
+    const body = `Установлена версия ${info.version}. Нажмите, чтобы открыть страницу релиза.`;
+    const click = () => openRelease(services, info);
+    let notification, balloon = false;
+    const fallback = () => {
+        if (balloon || quitting || services.updates.notice !== info || !tray || tray.isDestroyed() || process.platform !== "win32") return;
+        balloon = true;
+        tray.once("balloon-click", click);
+        tray.displayBalloon({title, content: body});
+    };
+    try {
+        if (electron_1.Notification.isSupported()) {
+            notification = new electron_1.Notification({title, body, icon: iconPath(services.projectRoot)});
+            notification.once("click", click);
+            notification.once("failed", fallback);
+            notification.show();
+        } else fallback();
+    } catch { fallback(); }
+    return () => {
+        notification?.removeListener("failed", fallback);
+        notification?.close();
+        if (balloon && tray && !tray.isDestroyed()) {
+            tray.removeListener("balloon-click", click);
+            tray.removeBalloon();
+        }
+    };
+}
 function statusLabel(status) {
     switch (status.state) {
         case "running":
@@ -156,6 +194,7 @@ function createMainWindow(services) {
         },
     });
     window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    services.logFeed.attach(window.webContents);
     require("./services/trayIdle").manageTray(window,services.idleMinutes,
         ()=>mainWindow===window&&!quitting&&tray&&!tray.isDestroyed()&&!services.desktopBusy()&&!services.strategyTester.isRunning(),
         ()=>{trayOnly=true;window.destroy()});
@@ -177,11 +216,20 @@ function createMainWindow(services) {
             mainWindow = null;
     });
     const devServerUrl = !electron_1.app.isPackaged && process.env["VITE_DEV_SERVER_URL"];
+    const rendererFile = node_path_1.default.join(__dirname, "..", "..", "renderer", "index.html");
+    const rendererUrl = require("node:url").pathToFileURL(rendererFile).href;
+    window.webContents.on("will-navigate", (event, url) => {
+        const target = new URL(url);
+        const allowed = devServerUrl
+            ? target.origin === new URL(devServerUrl).origin
+            : target.href.split(/[?#]/, 1)[0] === rendererUrl;
+        if (!allowed) event.preventDefault();
+    });
     if (devServerUrl) {
         void window.loadURL(devServerUrl);
     }
     else {
-        void window.loadFile(node_path_1.default.join(__dirname, "..", "..", "renderer", "index.html"));
+        void window.loadFile(rendererFile);
     }
     mainWindow = window;
     return window;
@@ -223,8 +271,26 @@ function filterTargetsByDisabled(config, disabledCategories) {
 function activeTargets(services) {
     return filterTargetsByDisabled((0, config_1.loadTargets)(services.projectRoot), services.store.get().disabledCategories);
 }
+function stopEngine(services, cleanup = false) {
+    // Explicit stops (including the emergency hotkey) override profile restoration.
+    services.strategyTester.cancel({stopEngine: true});
+    services.processManager.setHoldCleanup(false);
+    return cleanup ? services.processManager.cleanup() : services.processManager.stop();
+}
 async function persistSettings(services, patch) {
     const current = services.store.get();
+    if (quitting) throw new Error("Приложение завершает работу");
+    if (patch.dnsBypass === current.dnsBypass) delete patch.dnsBypass;
+    if (patch.disabledCategories && JSON.stringify(patch.disabledCategories) === JSON.stringify(current.disabledCategories))
+        delete patch.disabledCategories;
+    const networkChange = patch.disabledCategories !== undefined || patch.dnsBypass !== undefined;
+    if ((networkChange || patch.presetId !== undefined) &&
+        (services.strategyTester.isRunning() || services.autoBypass.isTuning()))
+        throw new Error("Дождитесь окончания автоподбора профиля");
+    if (networkChange && (services.gameActive || current.gameMode) && services.processManager.hasProcess())
+        throw new Error("Сначала отключите режим «Играю»");
+    if (networkChange && ["starting", "stopping"].includes(services.processManager.currentStatus().state))
+        throw new Error("Дождитесь завершения запуска или остановки движка");
     if(services.portable && patch.autoStart)throw Error("Автозапуск Windows недоступен в Portable");
     if (patch.gameMode && services.strategyTester.isRunning())
         throw new Error("Дождитесь окончания теста профилей");
@@ -235,6 +301,7 @@ async function persistSettings(services, patch) {
         throw new Error("Смена активного профиля заблокирована режимом «Играю»");
     const saved = await services.store.save(patch);
     if(patch.gameMode!==undefined)services.onGameModeChanged?.();
+    if(patch.quiet!==undefined)services.updates?.sync();
     if (patch.autoReaction !== undefined)
         services.autoReaction.configure(saved.autoReaction);
     if (!services.portable && patch.autoStart !== undefined)
@@ -255,7 +322,8 @@ async function persistSettings(services, patch) {
     if (restartForServices) {
         const profileId = status.profileId ?? saved.presetId;
         try {
-            await services.processManager.start(profileId);
+            const result = await services.processManager.start(profileId);
+            if (result.state !== "running") throw Error(result.error || "Движок не запустился");
             services.processManager.log("info", "Движок перезапущен для применения выбранных сервисов");
         }
         catch (error) {
@@ -270,9 +338,10 @@ async function persistSettings(services, patch) {
                 await services.dnsBypass.restore();
         }
     }
-    sendToWindows(ipcChannels_1.IpcChannels.settingsChangedEvent, saved);
+    const latest = services.store.get();
+    sendToWindows(ipcChannels_1.IpcChannels.settingsChangedEvent, latest);
     refreshTray(services);
-    return saved;
+    return latest;
 }
 async function refreshProfileCache(services) {
     services.profileList = await services.profiles.list();
@@ -347,7 +416,7 @@ function buildTrayMenu(services, status) {
         label: profile.name,
         type: "radio",
         checked: settings.presetId === profile.id,
-        enabled: !settings.gameMode || !isRunning,
+        enabled: !services.strategyTester.isRunning() && (!(settings.gameMode || services.gameActive) || !isRunning),
         click: () => {
             void switchProfileFromTray(services, profile.id);
         },
@@ -368,6 +437,7 @@ function buildTrayMenu(services, status) {
     const current = services.profileList.find((profile) => profile.id === settings.presetId);
     const since = status.state === "running" ? formatClock(status.startedAt) : "";
     const statusLine = `${statusLabel(status)}${since ? ` · с ${since}` : ""}`;
+    const release = services.updates?.notice;
     return [
         { label: statusLine, enabled: false },
         { label: "Играю", type: "checkbox", checked: settings.gameMode,
@@ -382,7 +452,7 @@ function buildTrayMenu(services, status) {
             click: () => {
                 void runTrayAction(services, async () => {
                     if (isRunning)
-                        await services.processManager.stop();
+                        await stopEngine(services);
                     else
                         await services.processManager.start(settings.presetId);
                 });
@@ -390,7 +460,7 @@ function buildTrayMenu(services, status) {
         },
         {
             label: "Перезапустить",
-            enabled: !trayBusy && !settings.gameMode && status.state === "running",
+            enabled: !trayBusy && !settings.gameMode && !services.gameActive && !services.strategyTester.isRunning() && status.state === "running",
             click: () => {
                 void runTrayAction(services, async () => {
                     await services.processManager.start(settings.presetId);
@@ -411,13 +481,14 @@ function buildTrayMenu(services, status) {
             enabled: !trayBusy,
             click: () => {
                 void runTrayAction(services, async () => {
-                    const result = await services.processManager.cleanup();
+                    const result = await stopEngine(services, true);
                     showNotification(services.projectRoot, "PhantomZaiq", result.actions.length > 0 ? result.actions.join("; ") : "Очистка выполнена");
                 });
             },
         },
         { type: "separator" },
         { label: "Открыть PhantomZaiq", click: () => showMainWindow(services) },
+        ...(release ? [{label: `Обновление ${release.latest} · открыть релиз`, click: () => openRelease(services, release)}] : []),
         {
             label: "Перейти",
             submenu: [
@@ -482,15 +553,16 @@ function registerEmergencyHotkey(services) {
     ];
     const action = () => {
         const status = services.processManager.currentStatus();
-        const active = status.state === "running" || status.state === "starting";
+        const active = services.strategyTester.isRunning() || services.processManager.hasProcess() ||
+            status.state === "running" || status.state === "starting";
         if (!active) {
             showNotification(services.projectRoot, "PhantomZaiq", "Сетевой движок уже остановлен");
             return;
         }
-        void services.processManager.stop().then(() => {
+        void stopEngine(services).then(() => {
             showNotification(services.projectRoot, "PhantomZaiq", "Аварийная остановка: сетевой движок остановлен");
             refreshTray(services);
-        });
+        }).catch(error => showNotification(services.projectRoot, "PhantomZaiq", error.message));
     };
     for (const candidate of candidates) {
         if (electron_1.globalShortcut.register(candidate.accelerator, action)) {
@@ -642,7 +714,18 @@ function getSenderWindow(event) {
     return electron_1.BrowserWindow.fromWebContents(event.sender);
 }
 function registerIpc(services) {
-    require("./services/workspace").register(electron_1.ipcMain, services);
+    require("./services/workspace").register(electron_1.ipcMain, services, {
+        file: node_path_1.default.join(electron_1.app.getPath("userData"), "release-notices.json"),
+        enabled: () => !quitting && services.autoUpdates() && !services.gameActive &&
+            !services.store.get().gameMode && !services.store.get().quiet,
+        changed: info => {
+            if (quitting) return;
+            sendToWindows("workspace:noticeChanged", info);
+            refreshTray(services);
+        },
+        notify: info => notifyUpdate(services, info),
+        log: message => services.processManager.log("warn", message),
+    });
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.appInfo, async () => {
         const executable = node_path_1.default.join(services.projectRoot, "runtime", "bin", "zaiq-engine.exe");
         const presetsFile = node_path_1.default.join(services.projectRoot, "config", "presets.json");
@@ -738,6 +821,8 @@ function registerIpc(services) {
             const known = new Set((0, config_1.loadTargets)(services.projectRoot).targets.map((target) => target.category.toLowerCase()));
             const kept = patch.disabledCategories.map((category) => category.trim().toLowerCase()).filter((category) => known.has(category));
             patch.disabledCategories = [...new Set(kept)];
+            if (known.size && patch.disabledCategories.length === known.size)
+                throw new Error("Оставьте включённым хотя бы один сервис");
         }
         const saved = await persistSettings(services, patch);
         if (patch.disabledCategories !== undefined) {
@@ -754,20 +839,21 @@ function registerIpc(services) {
         return services.processManager.start(profileId);
     });
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.processStop, () => {
-        return services.processManager.stop();
+        return stopEngine(services);
     });
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.processStatus, () => {
         return services.processManager.getStatus();
     });
-    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.processCleanup, () => services.processManager.cleanup());
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.processCleanup, () => stopEngine(services, true));
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.logsList, (_event, rawLimit) => {
         const limit = typeof rawLimit === "number" ? rawLimit : undefined;
         return services.processManager.getLogs(limit);
     });
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.logsClear, () => {
+        services.logFeed.reset();
         services.processManager.clearLogs();
     });
-    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.profilesList, () => services.profiles.list());
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.profilesList, (_, view) => services.profiles.list(view));
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.profilesClone, async (_event, rawId, rawName) => {
         const id = requireString(rawId, "Идентификатор профиля");
         const name = requireString(rawName, "Название профиля");
@@ -790,12 +876,16 @@ function registerIpc(services) {
         await refreshProfileCache(services);
     });
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.profilesTest, async (_event, rawIds, rawOptions) => {
+        if (quitting || services.autoBypass.isTuning())
+            throw new Error("Дождитесь завершения фонового автоподбора");
         if (services.gameActive || services.store.get().gameMode)
             throw new Error("Тест профилей недоступен в режиме «Играю»");
         const ids = Array.isArray(rawIds)
             ? rawIds.filter((id) => typeof id === "string")
             : undefined;
-        const report = await services.strategyTester.run(ids, parseStrategyOptions(rawOptions));
+        const task = services.strategyTester.run(ids, parseStrategyOptions(rawOptions));
+        refreshTray(services);
+        const report = await task;
         try {
             await services.strategyTestStore?.save(report);
         }
@@ -815,7 +905,7 @@ function registerIpc(services) {
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.tiktokDisable, () => services.tiktok.disable());
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.tiktokOpen, async () => {
         const state = await services.tiktok.enable();
-        if (state.phase === "connected")
+        if (!quitting && state.phase === "connected")
             await electron_1.shell.openExternal("https://www.tiktok.com/explore");
         return state;
     });
@@ -825,16 +915,16 @@ function registerIpc(services) {
     });
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.listsSaveUser, async (_event, rawId, rawContent) => {
         const id = assertListId(rawId, services.listManager);
-        const content = typeof rawContent === "string" ? rawContent : "";
-        const result = await services.listManager.saveUser(id, content);
+        if (typeof rawContent !== "string") throw new Error("Ожидается текст списка");
+        const result = await services.listManager.saveUser(id, rawContent);
         services.processManager.log("info", `Список «${result.info.title}» сохранён (${result.info.userEntries} записей)`);
         return result;
     });
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.listsAdd, async (_event, rawId, rawContent, rawOptions) => {
         const id = assertListId(rawId, services.listManager);
-        const content = typeof rawContent === "string" ? rawContent : "";
+        if (typeof rawContent !== "string") throw new Error("Ожидается текст списка");
         const clear = isRecord(rawOptions) && rawOptions["clear"] === true;
-        const result = await services.listManager.add(id, content, { clear });
+        const result = await services.listManager.add(id, rawContent, { clear });
         services.processManager.log("info", `Список «${result.info.title}»: добавлено ${result.added}, дублей ${result.duplicates}, отклонено ${result.invalid}`);
         return result;
     });
@@ -865,11 +955,17 @@ function registerIpc(services) {
         return services.snapshotManager.create(label, services.store.get().presetId);
     });
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.snapshotsApply, async (_event, rawId) => {
+        if (services.strategyTester.isRunning() || services.autoBypass.isTuning())
+            throw new Error("Дождитесь окончания автоподбора профиля");
         const id = requireString(rawId, "Идентификатор снапшота");
         const result = await services.snapshotManager.apply(id);
+        if (result.restored.some(name => name === "config/dns-bypass.json" || name === "config/service-domains.json"))
+            await services.reloadServiceConfig();
         if(result.restored.includes("core/settings.json")){
             const restored = await services.store.load();
             services.autoReaction.configure(restored.autoReaction);
+            if (!services.portable) applyAutoStart(restored.autoStart);
+            services.onGameModeChanged?.();
             sendToWindows(ipcChannels_1.IpcChannels.settingsChangedEvent,restored);
         }
         await refreshProfileCache(services);
@@ -925,6 +1021,7 @@ async function bootstrap() {
     if(!portable)applyAutoStart(settings.autoStart);
     const profiles = new profileStore_1.ProfileStore({ projectRoot });
     const listManager = new listManager_1.ListManager({ projectRoot });
+    const logFeed = new LogFeed();
     let dnsBypass = null;
     const processManager = new processManager_1.ProcessManager({
         projectRoot,
@@ -941,7 +1038,13 @@ async function bootstrap() {
             }
             return repaired;
         },
-        onBeforeStart: () => (dnsBypass && store.get().dnsBypass ? (dnsBypass.isApplied() ? Promise.resolve() : dnsBypass.apply()) : Promise.resolve()),
+        onBeforeStart: async signal => {
+            if (!dnsBypass || !store.get().dnsBypass || dnsBypass.isApplied()) return;
+            const cancel = () => dnsBypass.cancelPending();
+            signal.addEventListener("abort", cancel, {once: true});
+            try { await dnsBypass.apply(); }
+            finally { signal.removeEventListener("abort", cancel); }
+        },
         onAfterStop: () => (dnsBypass ? dnsBypass.restore() : Promise.resolve()),
         onStatus: (status) => {
             if (servicesRef?.strategyTester.isRunning() === true || servicesRef?.autoBypass?.isTuning?.() === true) {
@@ -956,9 +1059,7 @@ async function bootstrap() {
             if (servicesRef)
                 refreshTray(servicesRef);
         },
-        onLog: (entry) => {
-            sendToWindows(ipcChannels_1.IpcChannels.logsEntryEvent, entry);
-        },
+        onLog: entry => logFeed.push(entry),
     });
     dnsBypass = new dnsBypass_1.DnsBypass({
         projectRoot,
@@ -979,7 +1080,7 @@ async function bootstrap() {
     const snapshotManager = new snapshotManager_1.SnapshotManager({ projectRoot });
     const loadEnabledTargets = () => filterTargetsByDisabled((0, config_1.loadTargets)(projectRoot), store.get().disabledCategories);
     const autoReaction = new autoReaction_1.AutoReaction({
-        paused: () => !servicesRef || servicesRef.networkPaused || servicesRef.vpnPaused || servicesRef.gameActive || store.get().gameMode || servicesRef.autoBypass?.isTuning?.() === true || servicesRef.autoBypass?.isProcessing?.() === true,
+        paused: () => quitting || !servicesRef || servicesRef.strategyTester.isRunning() || servicesRef.networkPaused || servicesRef.vpnPaused || servicesRef.gameActive || store.get().gameMode || servicesRef.autoBypass.isProcessing(),
         healthCheck,
         processManager,
         loadTargets: loadEnabledTargets,
@@ -1009,7 +1110,7 @@ async function bootstrap() {
             const status = processManager.currentStatus();
             return {
                 // Во время автоподбора движок перезапускается — такие замеры не пишем.
-                engineRunning: status.state === "running" && !strategyTester.isRunning() &&
+                engineRunning: !quitting && status.state === "running" && !strategyTester.isRunning() && !servicesRef?.autoBypass.isTuning() &&
                     !servicesRef?.gameActive && !store.get().gameMode,
                 profileName: status.profileName,
             };
@@ -1017,7 +1118,18 @@ async function bootstrap() {
         onPoint: (point) => sendToWindows(ipcChannels_1.IpcChannels.historyPointEvent, point),
         onLog: (level, message) => processManager.log(level, message),
     });
-    const serviceMap = (0, serviceRouting_1.loadServiceDomainMap)(projectRoot);
+    let serviceMap = (0, serviceRouting_1.loadServiceDomainMap)(projectRoot);
+    let disabledKey, disabledRoots;
+    const filterHosts = hosts => {
+        const disabled = store.get().disabledCategories;
+        if (!disabled.length) return hosts;
+        const key = JSON.stringify(disabled);
+        if (key !== disabledKey) {
+            disabledRoots = serviceRouting_1.collectDisabledRoots(serviceMap, disabled);
+            disabledKey = key;
+        }
+        return hosts.filter(host => !serviceRouting_1.matchesAnyRoot(host, disabledRoots));
+    };
     const categoryForHost = (host) => {
         for (const [category, roots] of serviceMap) {
             if ((0, serviceRouting_1.matchesAnyRoot)(host, roots))
@@ -1026,7 +1138,8 @@ async function bootstrap() {
         return null;
     };
     const autoBypass = new autoBypass_1.AutoBypass({
-        paused: () => !servicesRef || servicesRef.networkPaused || servicesRef.vpnPaused || servicesRef.gameActive || store.get().gameMode || servicesRef.strategyTester?.isRunning?.() === true,
+        filterHosts,
+        paused: () => quitting || !servicesRef || servicesRef.networkPaused || servicesRef.vpnPaused || servicesRef.gameActive || store.get().gameMode || servicesRef.strategyTester.isRunning(),
         projectRoot,
         processManager,
         profiles,
@@ -1073,6 +1186,7 @@ async function bootstrap() {
         store,
         profiles,
         profileList,
+        logFeed,
         processManager,
         listManager,
         healthCheck,
@@ -1086,6 +1200,11 @@ async function bootstrap() {
         healthHistory,
         dnsBypass,
         tiktok,
+        reloadServiceConfig: async () => {
+            serviceMap = serviceRouting_1.loadServiceDomainMap(projectRoot);
+            disabledKey = undefined;
+            await dnsBypass.enqueue(() => dnsBypass.load());
+        },
     };
     // Убираем временные записи hosts/NRPT, оставшиеся после аварийного завершения.
     await dnsBypass.restore();
@@ -1099,6 +1218,8 @@ async function bootstrap() {
     else if(!mainWindow)createMainWindow(services);
     registerEmergencyHotkey(services);
     await desktop.init();
+    if (quitting) return;
+    void services.updates.start();
     autoBypass.start();
     if (!desktop.recovery) {
         void tgws.autoStart().catch((error) => {
@@ -1154,39 +1275,32 @@ else {
     });
     electron_1.app.on("before-quit", (event) => {
         quitting = true;
-        servicesRef?.autoReaction.stop();
-        servicesRef?.autoBypass.stop();
-        servicesRef?.healthHistory.stop();
-        servicesRef?.tiktok?.shutdownSync();
-        if (shutdownStarted)
-            return;
-        const manager = servicesRef?.processManager;
-        const status = manager?.currentStatus();
-        const active = status !== undefined && (status.state === "running" || status.state === "starting");
-        const tgwsManager = servicesRef?.tgws;
-        if (active || tgwsManager !== undefined || servicesRef?.dnsBypass) {
-            shutdownStarted = true;
-            event.preventDefault();
-            const tasks = [];
-            if(servicesRef?.healthHistory)tasks.push(servicesRef.healthHistory.writeChain);
-            if(servicesRef?.stopOutages)tasks.push(servicesRef.stopOutages());
-            if (active && manager !== undefined) {
-                tasks.push(manager.stop().catch(() => undefined));
-            }
-            if (tgwsManager !== undefined) {
-                tasks.push(tgwsManager.shutdown().catch(() => undefined));
-            }
-            if (servicesRef?.dnsBypass) {
-                tasks.push(servicesRef.dnsBypass.restore().catch(() => undefined));
-            }
-            Promise.allSettled(tasks).finally(() => {
-                electron_1.app.quit();
-            });
-        }
+        if (shutdownComplete || !servicesRef) return;
+        event.preventDefault();
+        if (shutdownStarted) return;
+        shutdownStarted = true;
+        const s = servicesRef;
+        s.strategyTester.cancel({stopEngine: true});
+        s.autoReaction.stop();
+        s.autoBypass.stop();
+        s.healthHistory.stop();
+        s.tiktok.shutdownSync();
+        // processManager.shutdown waits for startup and runs the DNS cleanup hook.
+        const tasks = [
+            s.processManager.shutdown().catch(async error => {
+                s.processManager.log("error", error.message);
+                await s.dnsBypass.restore();
+            }),
+            s.tgws.shutdown(), s.stopOutages?.(), s.updates?.stop(), s.healthHistory.writeChain,
+            s.autoBypass.pendingSave, s.strategyTestStore.writeChain,
+            s.store.pending, s.profiles.writes.pending, s.listManager.writes.pending, s.routerManager.writes.pending,
+        ];
+        Promise.allSettled(tasks).finally(() => {
+            shutdownComplete = true;
+            electron_1.app.quit();
+        });
     });
     electron_1.app.on("will-quit", () => {
-        servicesRef?.tiktok?.shutdownSync();
-        void servicesRef?.dnsBypass?.restore();
         electron_1.globalShortcut.unregisterAll();
         tray?.destroy();
         tray = null;

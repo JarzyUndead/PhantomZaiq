@@ -153,6 +153,8 @@ class AutoBypass {
     lastSolvedProfileId = null;
     stateFilePath;
     stateLoaded = false;
+    stopped = false;
+    pendingSave = Promise.resolve();
     retryTimers = new Set();
     tcpReachable;
     checkIps;
@@ -213,7 +215,7 @@ class AutoBypass {
     }
     recordOutcome(host, outcome) {
         this.outcomes.set(host, outcome);
-        void this.saveState();
+        this.pendingSave = this.pendingSave.then(() => this.saveState());
     }
     isTuning() {
         return this.tuning;
@@ -241,6 +243,7 @@ class AutoBypass {
         return "";
     }
     scheduleRetry(host) {
+        if (this.stopped) return;
         const timer = setTimeout(() => {
             this.retryTimers.delete(timer);
             if (!this.queue.includes(host))
@@ -254,6 +257,7 @@ class AutoBypass {
     start() {
         if (this.timer !== null)
             return;
+        this.stopped = false;
         void this.tick();
         this.timer = setInterval(() => {
             void this.tick();
@@ -262,6 +266,9 @@ class AutoBypass {
             this.timer.unref();
     }
     stop() {
+        this.stopped = true;
+        for (const timer of this.retryTimers) clearTimeout(timer);
+        this.retryTimers.clear();
         if (this.timer !== null) {
             clearInterval(this.timer);
             this.timer = null;
@@ -280,10 +287,15 @@ class AutoBypass {
     }
     async readHosts() {
         try {
-            const text = await (0, promises_1.readFile)(this.filePath, "utf8");
-            return parseAutoHosts(text);
+            // Still read every tick: Windows can defer timestamp updates while a writer is open.
+            const bytes = await promises_1.readFile(this.filePath);
+            if (this.hostCache?.bytes.equals(bytes)) return this.hostCache.hosts;
+            const hosts = parseAutoHosts(bytes.toString("utf8"));
+            this.hostCache = bytes.length <= 1024 * 1024 ? {bytes, hosts} : undefined;
+            return hosts;
         }
         catch {
+            this.hostCache = undefined;
             return null;
         }
     }
@@ -305,11 +317,12 @@ class AutoBypass {
         return status ? status.state === "running" : pm.getStatus().then((s) => s.state === "running");
     }
     async tick() {
-        if (this.deps.paused?.()) return;
+        if (this.stopped || this.deps.paused?.()) return;
         await this.loadState();
-        const hosts = await this.readHosts();
-        if (hosts === null)
+        const allHosts = await this.readHosts();
+        if (allHosts === null)
             return;
+        const hosts = this.deps.filterHosts ? this.deps.filterHosts(allHosts) : allHosts;
         const running = await this.engineRunning();
         // Перепроверка выученных доменов — один раз на каждый запуск движка.
         const started = running && !this.engineWasRunning && !this.processing;
@@ -318,7 +331,7 @@ class AutoBypass {
             this.known = new Set(hosts);
             this.initialized = true;
         }
-        else {
+        else if (hosts !== this.previousHosts) {
             const nextKnown = new Set(hosts);
             for (const host of nextKnown) {
                 if (this.known.has(host))
@@ -328,15 +341,19 @@ class AutoBypass {
             }
             this.known = nextKnown;
         }
+        // A category change can produce a different filtered list even for identical bytes.
+        this.previousHosts = hosts === this.hostCache?.hosts ? hosts : undefined;
         if (started) {
             // Домены, выученные в прошлых сеансах, перепроверяем при запуске движка:
             // без записи в outcomes (например, www.instagram.com) или с давней ошибкой.
             const now = Date.now();
+            const pending = new Set(this.queue);
             let queued = 0;
             for (const host of hosts) {
-                if (!this.shouldRecheck(host, now) || this.queue.includes(host))
+                if (!this.shouldRecheck(host, now) || pending.has(host))
                     continue;
                 this.queue.push(host);
+                pending.add(host);
                 queued += 1;
             }
             if (queued > 0)
@@ -347,18 +364,18 @@ class AutoBypass {
             void this.processQueue();
     }
     async processQueue() {
-        if (this.deps.paused?.()) return;
+        if (this.stopped || this.deps.paused?.()) return;
         if (this.processing)
             return;
         this.processing = true;
         try {
             while (this.queue.length > 0) {
-                if(this.deps.paused?.())break;
+                if(this.stopped || this.deps.paused?.())break;
                 const host = this.queue.shift();
-                if (!host)
+                if (!host || (this.deps.filterHosts && !this.deps.filterHosts([host]).length))
                     continue;
                 try {
-                    await this.handleHost(host);
+                    if (await this.handleHost(host) === "deferred") break;
                 }
                 catch (error) {
                     this.deps.onLog("warn", `Авто-обход: ошибка обработки ${host} — ${error instanceof Error ? error.message : String(error)}`);
@@ -399,11 +416,11 @@ class AutoBypass {
             const sys = await this.tcpReachable(host, 443, this.options.tcpProbeTimeoutMs).catch(() => null);
             const sysOpen = new Set(sys?.open ?? []);
             const fresh = reachable.filter((ip) => !sysOpen.has(ip));
-            if (fresh.length === 0)
+            if (fresh.length === 0 || this.stopped || this.deps.paused?.() || !await this.engineRunning())
                 return null;
             this.deps.onLog("info", `Авто-обход: ${host} — системный DNS вернул недоступный адрес, DoH нашёл рабочий ${fresh[0]}. Применяю DNS-обход без переключения профилей…`);
             const added = await dnsBypass.addDynamicDomains([host]);
-            if (Array.isArray(added) && added.length === 0)
+            if ((Array.isArray(added) && added.length === 0) || this.stopped || this.deps.paused?.() || !await this.engineRunning())
                 return null;
             if (typeof dnsBypass.isApplied === "function" && dnsBypass.isApplied())
                 await dnsBypass.refresh();
@@ -434,11 +451,12 @@ class AutoBypass {
         this.deps.onLog("info", `Авто-обход: проверяю ${host} через текущую стратегию…`);
         await sleep(this.options.startDelayMs);
         const status = await this.deps.processManager.getStatus();
-        if (status.state !== "running") {
+        if (this.deps.filterHosts && !this.deps.filterHosts([host]).length) return;
+        if (status.state !== "running" || this.stopped || this.deps.paused?.()) {
             this.deps.onLog("info", `Авто-обход: движок не запущен, проверка ${host} отложена`);
             if (!this.queue.includes(host))
                 this.queue.unshift(host);
-            return;
+            return "deferred";
         }
         const first = await this.probe(host);
         if (first.status === "ok") {
@@ -485,7 +503,7 @@ class AutoBypass {
             this.deps.onLog("warn", `Авто-обход: ${host} всё ещё недоступен, но лимит автоподбора на сессию исчерпан`);
             return;
         }
-        if(!this.deps.paused?.())await this.findStrategy(host, status);
+        if(!this.stopped && !this.deps.paused?.())await this.findStrategy(host, status);
     }
     async pickCandidates(initialProfileId, category = null) {
         const profiles = await this.deps.profiles.list();
@@ -519,7 +537,7 @@ class AutoBypass {
         }
         const category = this.deps.categoryForHost?.(host) ?? null;
         const candidates = await this.pickCandidates(originalId, category);
-        if (candidates.length === 0)
+        if (this.stopped || this.deps.paused?.() || candidates.length === 0)
             return;
         this.autoTuneCount += 1;
         this.cooldowns.set(host, Date.now());
@@ -534,7 +552,7 @@ class AutoBypass {
             this.deps.onLog("warn", `Авто-обход: ${host} недоступен через «${initial.profileName ?? originalId}». Быстрый автоподбор стратегии (${candidates.length} вариантов)…`);
             for (const candidate of candidates) {
                 const check = await pm.getStatus();
-                if (this.deps.paused?.())
+                if (this.stopped || this.deps.paused?.())
                     return;
                 if (check.state !== "running" || check.profileId !== currentId) {
                     this.deps.onLog("info", "Авто-обход: автоподбор прерван — профиль или состояние движка изменились");
@@ -556,7 +574,7 @@ class AutoBypass {
                     return;
                 }
                 const result = await this.probe(host);
-                if (this.deps.paused?.())
+                if (this.stopped || this.deps.paused?.())
                     return;
                 if (result.status === "ok") {
                     solved = candidate;
@@ -584,7 +602,7 @@ class AutoBypass {
             }
             this.recordOutcome(host, { profileId: originalId, profileName: initial.profileName, at: new Date().toISOString(), tuned: false, failed: true });
             const current = await pm.getStatus();
-            if (currentId !== originalId && current.state === "running" && current.profileId === currentId) {
+            if (!this.stopped && !this.deps.paused?.() && currentId !== originalId && current.state === "running" && current.profileId === currentId) {
                 try {
                     await pm.start(originalId);
                     this.deps.onLog("warn", `Авто-обход: не удалось открыть ${host} ни одной из стратегий, возвращён профиль «${initial.profileName ?? originalId}»`);
@@ -605,8 +623,8 @@ class AutoBypass {
             pm.setHoldCleanup?.(false);
             this.tuning = false;
             try {
-                if (finalState && finalState.state !== "running")
-                    await pm.stop?.();
+                if (finalState && ["stopped", "error"].includes(finalState.state))
+                    await pm.runAfterStop?.();
                 else
                     pm.emitStatus?.();
             }

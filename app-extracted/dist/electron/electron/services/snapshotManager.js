@@ -8,8 +8,31 @@ const promises_1 = require("node:fs/promises");
 const node_fs_1 = require("node:fs");
 const node_path_1 = __importDefault(require("node:path"));
 const legacyIds_1 = require("../legacyIds");
-const SNAPSHOT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const { randomUUID } = require("node:crypto");
+const SNAPSHOT_ID_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?$/;
 const MAX_SNAPSHOTS = 20;
+const SNAPSHOT_FILES = new Set([
+    "config/presets.json", "config/targets.json", "config/profile-names.json",
+    "config/service-domains.json", "config/dns-bypass.json",
+    "core/settings.json", "core/profiles.json",
+]);
+function isSnapshotFile(name) {
+    return SNAPSHOT_FILES.has(name) || /^runtime\/lists\/[^\\/:*?"<>|\x00-\x1f]+\.txt$/i.test(name);
+}
+async function checkPath(root, relative) {
+    let current = root;
+    for (const part of relative.split("/")) {
+        current = node_path_1.default.join(current, part);
+        try {
+            const stat = await (0, promises_1.lstat)(current);
+            if (stat.isSymbolicLink()) throw new Error(`Ссылка в пути снимка: ${relative}`);
+        } catch (error) {
+            if (error.code === "ENOENT") return false;
+            throw error;
+        }
+    }
+    return true;
+}
 class SnapshotManager {
     projectRoot;
     snapshotsDir;
@@ -40,16 +63,13 @@ class SnapshotManager {
         for (const relativePath of files) {
             const source = node_path_1.default.join(this.projectRoot, relativePath);
             const destination = node_path_1.default.join(snapshotDir, "files", relativePath);
-            try {
-                await (0, promises_1.mkdir)(node_path_1.default.dirname(destination), { recursive: true });
-                await (0, promises_1.cp)(source, destination, { force: true });
-                const data = await (0, promises_1.readFile)(source);
-                copied.push({ path: relativePath, bytes: data.byteLength });
-            }
-            catch {
-                // Файл мог исчезнуть между сканированием и копированием — пропускаем.
-            }
+            if (!await checkPath(this.projectRoot, relativePath)) continue;
+            await (0, promises_1.mkdir)(node_path_1.default.dirname(destination), { recursive: true });
+            await (0, promises_1.copyFile)(source, destination);
+            const { size } = await (0, promises_1.stat)(destination);
+            copied.push({ path: relativePath, bytes: size });
         }
+        if (!copied.length) throw new Error("Нет файлов для создания снимка");
         const manifest = {
             version: 1,
             id,
@@ -71,42 +91,52 @@ class SnapshotManager {
             throw new Error(`Снапшот не найден: ${id}`);
         const restored = [];
         const missing = [];
+        const plan = [];
         for (const file of manifest.files) {
             const source = node_path_1.default.join(snapshotDir, "files", file.path);
-            const destination = node_path_1.default.join(this.projectRoot, (0, legacyIds_1.migrateProjectPath)(file.path));
-            if (!isInside(this.projectRoot, destination) || !(0, node_fs_1.existsSync)(source)) {
+            const relative = (0, legacyIds_1.migrateProjectPath)(file.path);
+            const destination = node_path_1.default.join(this.projectRoot, relative);
+            if (!isInside(this.projectRoot, destination) || !await checkPath(snapshotDir, `files/${file.path}`)) {
                 missing.push(file.path);
                 continue;
             }
+            await checkPath(this.projectRoot, relative);
+            const stat = await (0, promises_1.stat)(source);
+            if (!stat.isFile() || stat.size !== file.bytes)
+                throw new Error(`Повреждён файл снимка: ${file.path}`);
+            plan.push({source, destination, file});
+        }
+        for (const {source, destination, file} of plan) {
             await (0, promises_1.mkdir)(node_path_1.default.dirname(destination), { recursive: true });
-            await (0, promises_1.cp)(source, destination, { force: true });
+            const temporary = `${destination}.${randomUUID()}.tmp`;
+            try {
+                await (0, promises_1.copyFile)(source, temporary, node_fs_1.constants.COPYFILE_EXCL);
+                await (0, promises_1.rename)(temporary, destination);
+            } finally {
+                await (0, promises_1.unlink)(temporary).catch(() => {});
+            }
             restored.push(file.path);
         }
         return { meta: stripVersion(manifest), restored, missing, restartRequired: restored.length > 0 };
     }
     async remove(id) {
         this.assertId(id);
+        await checkPath(this.projectRoot, `core/snapshots/${id}`);
         await (0, promises_1.rm)(node_path_1.default.join(this.snapshotsDir, id), { recursive: true, force: true });
     }
     async prune() {
         const snapshots = await this.list();
         for (const snapshot of snapshots.slice(MAX_SNAPSHOTS)) {
-            await (0, promises_1.rm)(node_path_1.default.join(this.snapshotsDir, snapshot.id), { recursive: true, force: true });
+            await this.remove(snapshot.id);
         }
     }
     async collectFiles() {
-        const relativeCandidates = [
-            "config/presets.json",
-            "config/targets.json",
-            "core/settings.json",
-            "core/profiles.json",
-        ];
-        const files = relativeCandidates.filter((relative) => (0, node_fs_1.existsSync)(node_path_1.default.join(this.projectRoot, relative)));
+        const files = [...SNAPSHOT_FILES].filter((relative) => (0, node_fs_1.existsSync)(node_path_1.default.join(this.projectRoot, relative)));
         const listsDir = node_path_1.default.join(this.projectRoot, "runtime", "lists");
         if ((0, node_fs_1.existsSync)(listsDir)) {
             const entries = await (0, promises_1.readdir)(listsDir, { withFileTypes: true });
             for (const entry of entries) {
-                if (!entry.isFile() || !/\.txt$/i.test(entry.name))
+                if (!entry.isFile() || !/\.txt$/i.test(entry.name) || /-active\.txt$/i.test(entry.name))
                     continue;
                 files.push(node_path_1.default.posix.join("runtime", "lists", entry.name));
             }
@@ -116,18 +146,20 @@ class SnapshotManager {
     async readManifest(id) {
         this.assertId(id);
         try {
+            if (!await checkPath(this.projectRoot, `core/snapshots/${id}/manifest.json`)) return null;
             const raw = JSON.parse(await (0, promises_1.readFile)(node_path_1.default.join(this.snapshotsDir, id, "manifest.json"), "utf8"));
-            return parseManifest(raw);
+            return raw?.id === id ? parseManifest(raw) : null;
         }
         catch {
             return null;
         }
     }
     async ensureDir() {
+        await checkPath(this.projectRoot, "core/snapshots");
         await (0, promises_1.mkdir)(this.snapshotsDir, { recursive: true });
     }
     assertId(id) {
-        if (!SNAPSHOT_ID_PATTERN.test(id))
+        if (typeof id !== "string" || !SNAPSHOT_ID_PATTERN.test(id))
             throw new Error("Некорректный идентификатор снапшота");
     }
 }
@@ -164,7 +196,8 @@ function parseManifest(value) {
         if (typeof item !== "object" || item === null)
             return null;
         const file = item;
-        if (typeof file["path"] !== "string" || typeof file["bytes"] !== "number")
+        if (typeof file.path !== "string" || !isSnapshotFile(file.path) ||
+            !Number.isSafeInteger(file.bytes) || file.bytes < 0)
             return null;
         parsedFiles.push({ path: file["path"], bytes: file["bytes"] });
     }

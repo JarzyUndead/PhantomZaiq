@@ -93,47 +93,11 @@ def make_banner(path, w, h, scale=1.0):
 
 
 def make_installer_preview():
-    welcome = Image.open(FORK / "installer" / "welcome.bmp").convert("RGB")
-    header = Image.open(FORK / "installer" / "header.bmp").convert("RGB")
-    w, h = 920, 520
-    img = Image.new("RGB", (w, h), (18, 12, 30))
-    glow(img, 200, 260, 320, color=(100, 60, 180), strength=90)
-    # «окно» установщика
-    d = ImageDraw.Draw(img)
-    d.rounded_rectangle([40, 40, w - 40, h - 40], radius=18, fill=(244, 244, 248), outline=(160, 107, 232), width=2)
-    d.rectangle([40, 40, w - 40, 78], fill=(28, 18, 46))
-    d.text((62, 52), "Установка PhantomZaiq", font=font(FONT_SEMI, 14), fill=(238, 233, 255))
-    # левая панель welcome
-    img.paste(welcome.resize((164, 314), Image.LANCZOS), (40, 134))
-    # шапка справа
-    img.paste(header, (w - 40 - 150, 40 + 8))
-    # текст-заглушка страницы
-    x = 250
-    d.text((x, 130), "Установка PhantomZaiq", font=font(FONT_BOLD, 24), fill=(28, 18, 46))
-    lines = [
-        "PhantomZaiq — форк Zaiq с авто-обходом сайтов и игр,",
-        "встроенным Telegram-прокси (TgWsProxy) и управлением",
-        "обходом на роутере по SSH.",
-        "",
-        "• фиолетовая тема и иконка-призрак;",
-        "• авто-подбор стратегий обхода (zapret2 v1.0.9);",
-        "• встроенный Telegram-прокси TgWsProxy v1.12.0;",
-        "• определение роутера и переключение обхода по SSH.",
-        "",
-        "Разработчик форка: JarzyUndead (github.com/JarzyUndead)",
-        "Оригинал: Zaiq — Andrey Morozov (andmz)",
-    ]
-    y = 185
-    for line in lines:
-        d.text((x, y), line, font=font(FONT_REG, 14), fill=(55, 48, 72) if line else (55, 48, 72))
-        y += 24
-    # декоративные кнопки
-    d.rounded_rectangle([w - 280, h - 100, w - 180, h - 68], radius=8, fill=(160, 107, 232))
-    d.text((w - 263, h - 92), "Далее >", font=font(FONT_SEMI, 13), fill=(255, 255, 255))
-    d.rounded_rectangle([w - 168, h - 100, w - 80, h - 68], radius=8, outline=(190, 180, 205), width=1, fill=(250, 250, 252))
-    d.text((w - 150, h - 92), "Отмена", font=font(FONT_REG, 13), fill=(60, 52, 80))
-    d.text((60, h - 48), "PhantomZaiq Setup · purple edition", font=font(FONT_REG, 11), fill=(120, 108, 148))
-    img.save(DOCS / "installer-preview.png", "PNG")
+    import shutil
+    import subprocess
+    subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                    str(FORK / "scripts/build-wizard.ps1"), "-PreviewOnly"], check=True)
+    shutil.copyfile(FORK / "installer/stage/installer-preview.png", DOCS / "installer-preview.png")
 
 
 def main():

@@ -1,4 +1,5 @@
 import hashlib
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -70,9 +71,35 @@ class PortableTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             update(self.app, self.package, digest(self.package))
 
+    def test_refuse_wrong_data_type(self):
+        data = self.app / "resources/runtime/lists/list-main-user.txt"
+        data.parent.mkdir(parents=True)
+        data.write_text("test.example", encoding="utf-8")
+        with ZipFile(self.package, "a") as archive:
+            archive.writestr("resources/runtime/lists/list-main-user.txt/unexpected", b"")
+        with self.assertRaises(ValueError):
+            update(self.app, self.package, digest(self.package))
+        self.assertEqual(data.read_text(encoding="utf-8"), "test.example")
+        self.assertEqual(self.exe.read_bytes(), b"old")
+
+    def test_refuse_ambiguous_names(self):
+        with ZipFile(self.package, "a") as archive:
+            archive.writestr("RESOURCES/core/Settings.json", b"duplicate")
+        with self.assertRaises(ValueError):
+            update(self.app, self.package, digest(self.package))
+
+    def test_refuse_unrelated_backup(self):
+        saved = update(self.app, self.package, digest(self.package))
+        unrelated = self.root / "Portable.previous-other"
+        saved.rename(unrelated)
+        with self.assertRaises(ValueError):
+            rollback(self.app, unrelated)
+        self.assertEqual(self.exe.read_bytes(), b"new")
+
     def test_local_releases(self):
         dist = Path(__file__).resolve().parents[1] / "dist"
-        before, after = [dist / f"PhantomZaiq-Portable-{v}.zip" for v in ("3.0.0", "3.1.0")]
+        version = json.loads((dist.parent / "app-extracted/package.json").read_text(encoding="utf-8"))["version"]
+        before, after = [dist / f"PhantomZaiq-Portable-{v}.zip" for v in ("3.1.0", version)]
         if not (before.exists() and after.exists()):
             self.skipTest("Requires both local Portable archives")
         def checksum(file):
@@ -81,9 +108,11 @@ class PortableTests(unittest.TestCase):
         unpack(before, checksum(before), app)
         asar = app / "resources/app.asar"
         original = digest(asar)
-        files = ["core/profiles.json", "runtime/lists/list-main-user.txt",
+        files = ["core/profiles.json", "core/settings.json.last-good", "core/router.json",
+                 "core/dns-bypass-dynamic.json", "core/tiktok.json", "core/strategy-tests.json",
+                 "runtime/lists/list-main-user.txt", "runtime/lists/list-auto.txt",
                  "portable-data/desktop-v2.json", "portable-data/desktop-v2.json.bak",
-                 "portable-data/outages.json", "tgws/TgWsProxy_data/config.json"]
+                  "portable-data/outages.json", "portable-data/release-notices.json", "tgws/TgWsProxy_data/config.json"]
         for name in files:
             dest = app / "resources" / name
             dest.parent.mkdir(parents=True, exist_ok=True)

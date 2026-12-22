@@ -35,6 +35,7 @@ exports.IpcChannels = {
     tiktokStateEvent: "tiktok:state-event",
     logsList: "logs:list",
     logsClear: "logs:clear",
+    logsWatch: "logs:watch",
     logsEntryEvent: "logs:entry-event",
     listsList: "lists:list",
     listsRead: "lists:read",

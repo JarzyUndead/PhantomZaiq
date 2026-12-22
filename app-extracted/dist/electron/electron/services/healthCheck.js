@@ -282,10 +282,11 @@ var HealthCheck = class {
   }
   /** Проверяет произвольный адрес: HTTPS-доступность или ping для IP. */
   async checkSite(host, timeoutMs = DEFAULT_TIMEOUT_MS) {
-    const clean = host.trim().replace(/\s+/g, "");
+    const clean = host.trim();
+    if (/\s/.test(clean)) throw new Error("Адрес не должен содержать пробелы");
     if (clean.length === 0) throw new Error("\u0423\u043A\u0430\u0436\u0438\u0442\u0435 \u0434\u043E\u043C\u0435\u043D \u0438\u043B\u0438 IP-\u0430\u0434\u0440\u0435\u0441");
     if (clean.length > 300) throw new Error("\u0410\u0434\u0440\u0435\u0441 \u0441\u043B\u0438\u0448\u043A\u043E\u043C \u0434\u043B\u0438\u043D\u043D\u044B\u0439");
-    const isIp = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(clean);
+    const isIp = import_node_net.default.isIP(clean) !== 0;
     const isUrl = /^https?:\/\//i.test(clean);
     const target = isIp ? { key: clean, category: "\u041F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u044C\u0441\u043A\u0430\u044F \u043F\u0440\u043E\u0432\u0435\u0440\u043A\u0430", kind: "ping", host: clean } : {
       key: clean,
@@ -316,15 +317,19 @@ var HealthCheck = class {
     const started = Date.now();
     try {
       const parsed = new URL(url);
-      const staticAddress = this.getStaticHost?.(parsed.hostname) ?? null;
-      const dohAddress = staticAddress ?? await resolvePublicAddress(parsed.hostname, Math.min(2500, timeoutMs));
+      if (!["http:", "https:"].includes(parsed.protocol)) throw new Error("Ожидается HTTP или HTTPS");
+      const http = parsed.protocol === "http:";
+      const hostname = parsed.hostname.replace(/^\[|\]$/g, "");
+      const staticAddress = this.getStaticHost?.(hostname) ?? null;
+      const dohAddress = staticAddress ?? await resolvePublicAddress(hostname, Math.min(2500, timeoutMs));
       const requestTimeout = Math.max(500, timeoutMs - (Date.now() - started));
       const result = await new Promise((resolve, reject) => {
-        const request = import_node_https2.default.request(
+        const transport = http ? require("node:http") : import_node_https2.default;
+        const request = transport.request(
           {
             protocol: parsed.protocol,
-            hostname: parsed.hostname,
-            port: parsed.port || 443,
+            hostname,
+            port: parsed.port || (http ? 80 : 443),
             path: `${parsed.pathname}${parsed.search}`,
             method: "GET",
             timeout: requestTimeout,

@@ -4,6 +4,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.loadPresets = loadPresets;
+exports.parsePresets = parsePresets;
 exports.loadTargets = loadTargets;
 exports.findPreset = findPreset;
 const node_fs_1 = require("node:fs");
@@ -85,7 +86,10 @@ function parsePreset(value) {
     };
 }
 function loadPresets(projectRoot) {
-    const record = requireRecord(readJson(node_path_1.default.join(projectRoot, "config", "presets.json")), "presets");
+    return parsePresets(readJson(node_path_1.default.join(projectRoot, "config", "presets.json")));
+}
+function parsePresets(data) {
+    const record = requireRecord(data, "presets");
     const presets = record["presets"];
     if (!Array.isArray(presets))
         throw new Error("Некорректный JSON: presets должен быть массивом");

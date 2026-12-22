@@ -8,29 +8,42 @@ const promises_1 = require("node:fs/promises");
 const node_path_1 = __importDefault(require("node:path"));
 /** Максимум 30 суток при интервале 10 минут без ручных замеров. */
 const MAX_POINTS = 4320;
+const WRITE_ROWS = 128;
 /** Шаг фоновой проверки. */
 exports.HISTORY_INTERVAL_MS = 10 * 60 * 1000;
 function isRecord(value) {
     return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-function parsePoint(value) {
+// Reuse identical, read-only category results while loading long histories.
+// The lookup tables are bounded and discarded after load; IPC returns copies.
+function category(cache, name, passed, total, latencyMs) {
+    let rows = cache.get(name);
+    if (!rows && cache.size < 128) {
+        rows = new Map();
+        cache.set(name, rows);
+    }
+    const previous = rows?.get(latencyMs);
+    if (previous && previous.passed === passed && previous.total === total) return previous;
+    const row = {name, passed, total, latencyMs};
+    if (rows && rows.size < 256) rows.set(latencyMs, Object.freeze(row));
+    return row;
+}
+function parsePoint(value, cache) {
     if (!isRecord(value))
         return null;
     const { at, source, engineRunning, profileName, total, passed, avgLatencyMs, categories } = value;
     if (typeof at !== "string" || typeof total !== "number" || typeof passed !== "number")
         return null;
-    const parsedCategories = Array.isArray(categories)
-        ? categories.flatMap((item) => {
-            if (!isRecord(item))
-                return [];
-            const name = item["name"];
-            const ok = item["passed"];
-            const all = item["total"];
-            if (typeof name !== "string" || typeof ok !== "number" || typeof all !== "number")
-                return [];
-            return [{ name, passed: ok, total: all }];
-        })
-        : [];
+    const parsedCategories = [];
+    if (Array.isArray(categories)) {
+        for (const item of categories) {
+            if (!isRecord(item)) continue;
+            const {name, passed, total} = item;
+            if (typeof name !== "string" || typeof passed !== "number" || typeof total !== "number") continue;
+            const latencyMs = Number.isFinite(item.latencyMs) ? item.latencyMs : null;
+            parsedCategories.push(category(cache, name, passed, total, latencyMs));
+        }
+    }
     return {
         at,
         source: source === "manual" ? "manual" : "auto",
@@ -42,6 +55,45 @@ function parsePoint(value) {
         categories: parsedCategories,
     };
 }
+function appendPoints(points, items, cache) {
+    if (!Array.isArray(items)) return;
+    for (const item of items) {
+        const point = parsePoint(item, cache);
+        if (point) points.push(point);
+    }
+    if (points.length > MAX_POINTS) points.splice(0, points.length - MAX_POINTS);
+}
+function readPoints(bytes) {
+    // The usual history is a compact JSON array. Decode a few hundred KiB at a
+    // time instead of keeping a second, full UTF-16 copy and all the parsed rows.
+    const blockSize = 256 * 1024;
+    if (bytes.length > blockSize && bytes[0] === 91 && bytes.at(-1) === 93) {
+        try {
+            const points = [], cache = new Map();
+            let start = 1;
+            while (start < bytes.length - 1) {
+                const marker = bytes.indexOf('},{"at":', start + blockSize);
+                const end = marker < 0 ? bytes.length - 1 : marker + 1;
+                appendPoints(points, JSON.parse("[" + bytes.toString("utf8", start, end) + "]"), cache);
+                start = end + 1;
+            }
+            return points;
+        } catch {
+            // A nested object in imported data can resemble a point boundary.
+            // Discard the partial result and validate the whole document below.
+        }
+    }
+    const points = [];
+    appendPoints(points, JSON.parse(bytes.toString("utf8")), new Map());
+    return points;
+}
+function* historyChunks(points) {
+    // Preserve the exact compact JSON format, even when upgrading an existing copy.
+    for (let i=0; i<points.length; i+=WRITE_ROWS) {
+        const json = JSON.stringify(points.slice(i, i+WRITE_ROWS));
+        yield Buffer.from((i ? "," : "[") + json.slice(1,-1) + (i+WRITE_ROWS >= points.length ? "]" : ""));
+    }
+}
 /** Хранит историю проверок доступности (core/history.json) и делает фоновые замеры. */
 class HealthHistory {
     options;
@@ -49,6 +101,7 @@ class HealthHistory {
     points = [];
     timer = null;
     busy = false;
+    revision = 0;
     writeChain = Promise.resolve();
     constructor(options) {
         this.options = options;
@@ -56,15 +109,7 @@ class HealthHistory {
     }
     async load() {
         try {
-            const raw = await (0, promises_1.readFile)(this.filePath, "utf8");
-            const parsed = JSON.parse(raw);
-            const items = Array.isArray(parsed) ? parsed : [];
-            this.points=[];
-            for(let i=items.length-1;i>=0&&this.points.length<MAX_POINTS;i--){
-                const point=parsePoint(items[i]);
-                if(point)this.points.push(point);
-            }
-            this.points.reverse();
+            this.points = readPoints(await promises_1.readFile(this.filePath));
         }
         catch {
             this.points = [];
@@ -107,6 +152,7 @@ class HealthHistory {
         return [...this.points];
     }
     async clear() {
+        this.revision++;
         this.points = [];
         await this.persist();
     }
@@ -115,10 +161,15 @@ class HealthHistory {
         const context = this.options.getContext();
         const byCategory = new Map();
         for (const result of report.results) {
-            const entry = byCategory.get(result.category) ?? { name: result.category, passed: 0, total: 0 };
+            const entry = byCategory.get(result.category) ?? { name: result.category, passed: 0, total: 0, ms: 0, timed: 0 };
             entry.total += 1;
-            if (result.status === "ok")
+            if (result.status === "ok") {
                 entry.passed += 1;
+                if (Number.isFinite(result.latencyMs)) {
+                    entry.ms += result.latencyMs;
+                    entry.timed++;
+                }
+            }
             byCategory.set(result.category, entry);
         }
         const latencies = report.results
@@ -135,7 +186,9 @@ class HealthHistory {
             total: report.total,
             passed: report.passed,
             avgLatencyMs,
-            categories: [...byCategory.values()],
+            categories: [...byCategory.values()].map(({ms, timed, ...entry}) => ({
+                ...entry, latencyMs: timed ? Math.round(ms / timed) : null,
+            })),
         };
         this.points.push(point);
         if(this.points.length>MAX_POINTS)this.points.shift();
@@ -151,6 +204,7 @@ class HealthHistory {
         }, intervalMs);
     }
     stop() {
+        this.revision++;
         clearTimeout(this.soon);
         if (this.timer !== null)
             clearInterval(this.timer);
@@ -165,6 +219,7 @@ class HealthHistory {
         this.soon.unref();
     }
     async tick() {
+        const revision = this.revision;
         const initial = this.options.getContext();
         if (this.busy || !initial.engineRunning)
             return;
@@ -172,7 +227,7 @@ class HealthHistory {
         try {
             const report = await this.options.runCheck();
             const latest = this.options.getContext();
-            if (latest.engineRunning && latest.profileName === initial.profileName)
+            if (revision === this.revision && latest.engineRunning && latest.profileName === initial.profileName)
                 this.record(report, "auto");
         }
         catch (error) {
@@ -189,7 +244,7 @@ class HealthHistory {
         this.writeChain = this.writeChain
             .then(async () => {
             this.queued=false;
-            const snapshot=JSON.stringify(this.points);
+            const snapshot = this.points.length <= WRITE_ROWS ? JSON.stringify(this.points) : historyChunks(this.points.slice());
             await (0, promises_1.mkdir)(node_path_1.default.dirname(this.filePath), { recursive: true });
             const temp = `${this.filePath}.tmp`;
             await (0, promises_1.writeFile)(temp, snapshot, "utf8");

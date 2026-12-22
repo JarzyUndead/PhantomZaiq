@@ -112,6 +112,23 @@ html[data-palette] main :is(.pz-btn.primary,.pz-dash-services header button):hov
 .banner, .preferences footer { display:flex; gap:14px; align-items:center; justify-content:space-between; padding:12px 16px; border-radius:12px; background:color-mix(in srgb,var(--accent2) 12%,var(--surface)); color:inherit; font-size:13px }
 .preferences footer { position:sticky; bottom:0; z-index:2; border:1px solid var(--line) }
 .banner button, .preferences footer button { flex:none }
+.update-notice {
+  position:fixed; z-index:45; right:24px; top:68px; width:340px; padding:18px;
+  display:grid; grid-template-columns:42px 1fr 24px; gap:13px;
+  background:linear-gradient(120deg,color-mix(in srgb,var(--accent2) 16%,var(--surface)),var(--surface) 85%);
+  border:1px solid color-mix(in srgb,var(--accent2) 40%,var(--surface)); border-radius:18px;
+  box-shadow:0 12px 42px #08071840; font-size:14px; -webkit-app-region:no-drag;
+}
+.update-icon {display:grid;place-items:center;height:42px;border-radius:14px;background:color-mix(in srgb,var(--accent2) 18%,transparent);color:var(--iris)}
+.update-notice p {margin-top:4px;font-size:13px}
+.update-notice button {display:flex;align-items:center;justify-content:center;gap:4px;color:var(--iris);border-radius:6px}
+.update-notice div button {margin-top:10px;font-weight:600;font-size:13px}
+.update-notice .update-close {height:24px}
+.update-notice button:hover {background:color-mix(in srgb,var(--accent2) 14%,transparent)}
+@media (prefers-reduced-motion:no-preference) {
+  html:not(.eco,.no-motion) .update-notice {animation:update-in .22s ease-out}
+  @keyframes update-in {from {opacity:0;transform:translateY(-8px)}}
+}
 .network-page,.preferences,.split { display:grid; gap:16px }
 .split { grid-template-columns:repeat(2,minmax(0,1fr)) }
 .split .pz-panel { grid-column:auto }

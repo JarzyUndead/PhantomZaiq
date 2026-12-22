@@ -26,12 +26,19 @@ with ZipFile(asset) as archive:
         raise RuntimeError(f"CRC mismatch: {bad}")
     members = {name.replace("\\", "/"): name for name in archive.namelist()}
     for name in ("PhantomZaiq.exe", "resources/portable.flag", "resources/assets/PzMonitor.exe",
+                 "resources/config/dns-bypass.json", "resources/config/service-domains.json",
+                 "resources/runtime/bin/xray.exe", "resources/runtime/bin/XRAY-LICENSE.txt",
+                 "resources/tgws/TgWsProxy.exe", "resources/tgws/LICENSE.txt",
+                 "resources/runtime/lists/ipset-telegram.txt", "resources/runtime/lists/list-auto.txt",
                  "resources/core/settings.json", "resources/core/profiles.json",
                  "resources/runtime/lists/list-main-user.txt"):
         if name not in members:
             raise RuntimeError(f"Missing file: {name}")
     for name in members:
-        if name.endswith(("/router.json", "/history.json", "/desktop-v2.json")) or "/portable-data/" in name:
+        if (name.startswith("resources/core/") and name not in (
+                "resources/core/", "resources/core/settings.json", "resources/core/profiles.json")
+                or name.endswith(("/desktop-v2.json", "-active.txt", ".tmp", ".bak", ".log"))
+                or "/portable-data/" in name or "/TgWsProxy_data/" in name):
             raise RuntimeError(f"Unexpected user data: {name}")
     with archive.open(members["resources/app.asar"]) as stream, (root / "build/app.asar").open("rb") as local:
         if digest(stream) != digest(local):
