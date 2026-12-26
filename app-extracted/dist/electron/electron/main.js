@@ -13,6 +13,7 @@ const {LogFeed} = require("./services/logFeed");
 const config_1 = require("./config");
 const autoReaction_1 = require("./services/autoReaction");
 const autoBypass_1 = require("./services/autoBypass");
+const {rankedFor} = require("./services/adaptiveRules");
 const routerManager_1 = require("./services/routerManager");
 const tgwsProxyManager_1 = require("./services/tgwsProxyManager");
 const healthCheck_1 = require("./services/healthCheck");
@@ -397,8 +398,9 @@ async function runTrayAction(services, action) {
     }
 }
 async function checkFromTray(services) {
-    const report = await services.healthCheck.check((0, config_1.loadTargets)(services.projectRoot), {
+    const report = await services.healthCheck.check(activeTargets(services), {
         timeoutMs: services.store.get().healthTimeoutMs,
+        fresh:services.processManager.currentStatus().profileId === "auto",
     });
     services.healthHistory.record(report, "manual");
     const failed = report.results
@@ -931,7 +933,7 @@ function registerIpc(services) {
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.healthCheck, (_event, rawOptions) => {
         const options = parseHealthOptions(rawOptions);
         return services.healthCheck
-            .check(activeTargets(services), options)
+            .check(activeTargets(services), {...options, fresh:services.processManager.currentStatus().profileId === "auto"})
             .then((report) => {
             // В историю пишем только полные проверки, а не точечные.
             if (options.targetKeys === undefined || options.targetKeys.length === 0) {
@@ -1027,6 +1029,7 @@ async function bootstrap() {
         projectRoot,
         profiles,
         getSettings: () => servicesRef?.gameActive ? {...store.get(),gameMode:true} : store.get(),
+        getAutoRules: () => servicesRef?.autoBypass.activeRules(),
         getDisabledCategories: () => store.get().disabledCategories,
         prepare: () => {
             const repaired = listManager.ensureUserFiles();
@@ -1105,21 +1108,27 @@ async function bootstrap() {
     await strategyTestStore.load();
     const healthHistory = new healthHistory_1.HealthHistory({
         projectRoot,
-        runCheck: () => healthCheck.check(loadEnabledTargets(), { timeoutMs: store.get().healthTimeoutMs }),
+        runCheck: () => healthCheck.check(loadEnabledTargets(), {
+            timeoutMs: store.get().healthTimeoutMs, fresh:processManager.currentStatus().profileId === "auto"
+        }),
         getContext: () => {
             const status = processManager.currentStatus();
             return {
                 // Во время автоподбора движок перезапускается — такие замеры не пишем.
                 engineRunning: !quitting && status.state === "running" && !strategyTester.isRunning() && !servicesRef?.autoBypass.isTuning() &&
-                    !servicesRef?.gameActive && !store.get().gameMode,
+                    !servicesRef?.gameActive && !store.get().gameMode && !servicesRef?.vpnPaused && !servicesRef?.networkPaused,
+                revision:processManager.revision,
                 profileName: status.profileName,
             };
         },
-        onPoint: (point) => sendToWindows(ipcChannels_1.IpcChannels.historyPointEvent, point),
+        onPoint: (point, report) => {
+            sendToWindows(ipcChannels_1.IpcChannels.historyPointEvent, point);
+            if (point.engineRunning) servicesRef?.autoBypass.observeReport(report);
+        },
         onLog: (level, message) => processManager.log(level, message),
     });
     let serviceMap = (0, serviceRouting_1.loadServiceDomainMap)(projectRoot);
-    let disabledKey, disabledRoots;
+    let disabledKey, disabledRoots, lastHosts, filteredHosts;
     const filterHosts = hosts => {
         const disabled = store.get().disabledCategories;
         if (!disabled.length) return hosts;
@@ -1127,8 +1136,15 @@ async function bootstrap() {
         if (key !== disabledKey) {
             disabledRoots = serviceRouting_1.collectDisabledRoots(serviceMap, disabled);
             disabledKey = key;
+            lastHosts = undefined;
         }
-        return hosts.filter(host => !serviceRouting_1.matchesAnyRoot(host, disabledRoots));
+        if (hosts === lastHosts) return filteredHosts;
+        const filtered = hosts.filter(host => !serviceRouting_1.matchesAnyRoot(host, disabledRoots));
+        if (hosts.length > 1) {
+            lastHosts = hosts;
+            filteredHosts = filtered;
+        }
+        return filtered;
     };
     const categoryForHost = (host) => {
         for (const [category, roots] of serviceMap) {
@@ -1148,15 +1164,10 @@ async function bootstrap() {
         dnsBypassEnabled: () => store.get().dnsBypass,
         resolveDoh: (host, timeoutMs) => (0, dohResolver_1.resolveViaDoh)(host, timeoutMs),
         categoryForHost,
-        getRankedProfileIds: () => {
-            const report = strategyTestStore.latest();
-            if (!report)
-                return [];
-            return [...report.results]
-                .filter((result) => result.total > 0 && result.score > 0 && !result.error)
-                .sort((a, b) => b.score - a.score || a.durationMs - b.durationMs)
-                .map((result) => result.profileId);
-        },
+        loadTargets: loadEnabledTargets,
+        onRulesChanged: () => healthHistory.scheduleSoon(),
+        getRankedProfileIds: (category, builtin) =>
+            rankedFor(category, strategyTestStore.latest(), healthHistory.list(), builtin),
         onLog: (level, message) => processManager.log(level, message),
         onProfileSelected: async (profileId) => {
             const saved = await store.save({ presetId: profileId });
@@ -1171,7 +1182,7 @@ async function bootstrap() {
         onLog: (level, message) => processManager.log(level, message),
         onStatus: (status) => sendToWindows(ipcChannels_1.IpcChannels.routerStatusEvent, status),
     });
-    const [, ,profileList]=await Promise.all([healthHistory.load(),routerManager.load(),profiles.list()]);
+    const [, ,profileList]=await Promise.all([healthHistory.load(),routerManager.load(),profiles.list(),autoBypass.loadState()]);
     healthHistory.start();
     const tgws = new tgwsProxyManager_1.TgWsProxyManager({
         projectRoot,

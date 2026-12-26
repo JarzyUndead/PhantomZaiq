@@ -47,12 +47,15 @@
       "jnn-pa.googleapis.com"
     ],
     "google": [
+      "www.google.com",
       "play.google.com",
       "google.ru",
       "gstatic.com",
       "fonts.googleapis.com"
     ],
     "cloudflare": [
+      "www.cloudflare.com",
+      "cdnjs.cloudflare.com",
       "cloudflare-ech.com",
       "encryptedsni.com",
       "cloudflareaccess.com",

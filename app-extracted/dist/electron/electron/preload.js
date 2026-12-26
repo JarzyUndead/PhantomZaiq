@@ -52,6 +52,7 @@ const api = {
         get: () => invoke("desktop:get"),
         save: patch => invoke("desktop:save", patch),
         sample: () => invoke("desktop:sample"),
+        memory: () => invoke("desktop:memory"),
         ping: () => invoke("desktop:ping"),
         dns: () => invoke("desktop:dns"),
         connection: () => invoke("desktop:connection"),

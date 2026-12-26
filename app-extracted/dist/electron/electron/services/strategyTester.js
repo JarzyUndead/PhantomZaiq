@@ -31,7 +31,13 @@ var FAST_STAGE_MIN_PASSED = 4;
 var STAGE2_FAIL_FAST = 2;
 var FAST_TARGET_KEYS = [
   "DiscordMain",
+  "DiscordGateway",
+  "DiscordCDN",
+  "DiscordUpdates",
   "YouTubeWeb",
+  "YouTubeShort",
+  "YouTubeImage",
+  "YouTubeVideoRedirect",
   "GoogleMain",
   "CloudflareWeb",
   "InstagramWeb",
@@ -60,6 +66,16 @@ function scoreOf(passed, total) {
   if (total <= 0) return 0;
   return Math.round(passed / total * 100);
 }
+function serviceScores(report) {
+  const services = Object.create(null);
+  for (const result of report?.results ?? []) {
+    if (!result.category || result.kind === "ping" || result.skipped) continue;
+    const row = services[result.category] ??= {passed:0, total:0};
+    row.total++;
+    if (result.status === "ok") row.passed++;
+  }
+  return services;
+}
 function sleep(ms) {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
@@ -86,6 +102,7 @@ function fillSkipped(report, allTargets, reason) {
     kind: target.kind,
     target: target.kind === "https" ? target.url : target.host,
     status: "fail",
+    skipped: true,
     latencyMs: null,
     httpStatus: null,
     error: reason
@@ -190,14 +207,14 @@ var StrategyTester = class {
               const stage1Targets = targets.filter((target) => stage1Set.has(target.key));
               const stage1Report = await this.deps.healthCheck.check(
                 { ...targetsConfig, targets: stage1Targets },
-                { timeoutMs: Math.min(timeoutMs, FAST_STAGE_TIMEOUT_MS), concurrency: stage1Targets.length }
+                { timeoutMs: Math.min(timeoutMs, FAST_STAGE_TIMEOUT_MS), concurrency: stage1Targets.length, fresh:true }
               );
-              if (!this.cancelRequested && stage1Report.passed >= FAST_STAGE_MIN_PASSED) {
+              if (!this.cancelRequested && stage1Report.passed >= Math.min(stage1Targets.length, FAST_STAGE_MIN_PASSED)) {
                 const stage2Targets = targets.filter((target) => !stage1Set.has(target.key));
                 if (stage2Targets.length > 0) {
                   const stage2Report = await this.deps.healthCheck.check(
                     { ...targetsConfig, targets: stage2Targets },
-                    { timeoutMs, concurrency: FAST_CONCURRENCY, failFast: STAGE2_FAIL_FAST }
+                    { timeoutMs, concurrency: FAST_CONCURRENCY, failFast: STAGE2_FAIL_FAST, fresh:true }
                   );
                   report = mergeReports(stage1Report, stage2Report);
                 } else {
@@ -212,7 +229,8 @@ var StrategyTester = class {
               }
             } else {
               report = await this.deps.healthCheck.check(targetsConfig, {
-                timeoutMs,
+                  timeoutMs,
+                  fresh:true,
                 concurrency: FAST_CONCURRENCY,
                 failFast: STAGE2_FAIL_FAST
               });
@@ -232,6 +250,7 @@ var StrategyTester = class {
             total: report?.total ?? 0,
             durationMs: Date.now() - started,
             score: report ? scoreOf(report.passed, report.total) : 0,
+            services: serviceScores(report),
             error: this.cancelRequested ? "\u0422\u0435\u0441\u0442\u0438\u0440\u043E\u0432\u0430\u043D\u0438\u0435 \u043E\u0442\u043C\u0435\u043D\u0435\u043D\u043E" : null
           };
           results.push(result);

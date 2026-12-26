@@ -26,6 +26,8 @@ html[data-palette] main .pz-hero[data-cover=true] {background:linear-gradient(10
 @keyframes card-arrive {from{opacity:0;transform:translateY(5px)}}
 .memory-details summary {cursor:pointer;font-size:14px;color:var(--iris)}
 .memory-details p {margin:6px 0}
+.memory-peak {margin-top:12px;border-top:1px solid var(--line);padding-top:12px;font-variant-numeric:tabular-nums}
+.memory-peak .pz-btn-row {align-items:center;margin-bottom:6px}
 .adapter-select {display:flex;align-items:center;gap:12px;font-size:14px}
 .adapter-select select {max-width:70%;border:1px solid var(--line);border-radius:9px;padding:7px 12px}
 .game-report p {overflow-wrap:anywhere}

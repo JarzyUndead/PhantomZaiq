@@ -11,13 +11,39 @@ const archive=process.argv.includes("--source")?path.join(root,"app-extracted"):
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),"pz-window-"));
 const service=name=>require(path.join(archive,"dist/electron/electron/services",name));
 const deadline=setTimeout(()=>app.exit(3),40000);
+let memory;
+// Optional test-only sampling. Production only requests this while Network is open.
+function traceMemory(){
+  const {Monitor,memorySample}=service("desktop");
+  const monitor=new Monitor(path.join(temp,"assets","PzMonitor.exe"),archive);
+  let busy=false;
+  memory={monitor,count:0,peak:0,workingSetPeak:0};
+  memory.timer=setInterval(async()=>{
+    if(busy||!app.isReady())return;
+    busy=true;
+    try{
+      const metrics=app.getAppMetrics();
+      const raw=await monitor.request("memory:"+metrics.map(item=>item.pid).join(","));
+      const result=memorySample(raw,metrics);
+      if(result.privateMiB!=null){
+        memory.count++;
+        memory.peak=Math.max(memory.peak,result.privateMiB);
+        memory.workingSetPeak=Math.max(memory.workingSetPeak,result.memory);
+        memory.last=result.privateMiB;
+      }
+    }catch(error){if(memory.timer)console.error(error.message)}
+    finally{busy=false}
+  },100);
+}
 const measure=async()=>{
   app.getAppMetrics();
   await new Promise(resolve=>setTimeout(resolve,3000));
   const metrics=app.getAppMetrics();
   const cpu=metrics.reduce((sum,p)=>sum+Math.max(0,p.cpu.percentCPUUsage),0);
   const total=key=>Math.round(metrics.reduce((sum,p)=>sum+p.memory[key],0)/1024);
-  return {workingSetMiB:total("workingSetSize"),privateMiB:total("privateBytes"),cpuPercent:cpu.toFixed(3),
+  return {workingSetMiB:total("workingSetSize"),commitMiB:total("privateBytes"),
+    ...(memory?{residentPrivateMiB:memory.last,sampledPrivatePeakMiB:memory.peak}:{}),
+    cpuPercent:cpu.toFixed(3),
     processes:metrics.map(p=>`${p.type}:${Math.round(p.memory.workingSetSize/1024)}`).join(", ")};
 };
 async function open(trigger){
@@ -101,6 +127,7 @@ async function test(){
     if(process.argv.includes("--recovery"))fs.writeFileSync(path.join(dir,"session-v2"),"test");
   }
   const start=()=>require(path.join(archive,"dist/electron/electron/main.js"));
+  if(process.argv.includes("--memory"))traceMemory();
   let first;
   if(trayStart&&!process.argv.includes("--recovery")){
     let ready;
@@ -177,6 +204,11 @@ async function test(){
   }
   console.log("Open",await measure());
   console.log("Idle",await measure());
+  if(memory){
+    const sample=await first.webContents.executeJavaScript("window.zaiqAPI.desktop.memory()");
+    assert(sample.privateMiB>0&&sample.commitMiB>0&&sample.privateMiB<=sample.memory);
+    console.log("Windows memory via IPC",sample);
+  }
   if(process.argv.includes("--layout")){
     await first.webContents.executeJavaScript(`(async()=>{
       const canvas=document.createElement("canvas");
@@ -189,9 +221,37 @@ async function test(){
   await closed;
   assert.equal(BrowserWindow.getAllWindows().length,0);
   console.log("Tray",await measure());
+  if(memory){
+    clearInterval(memory.timer);
+    memory.timer=null;
+    memory.monitor.close();
+    console.log("Memory samples",memory.count,"peak resident private MiB",memory.peak,"peak summed working sets MiB",memory.workingSetPeak);
+    assert(memory.count>10&&memory.peak>0&&memory.peak<=memory.workingSetPeak);
+  }
   const second=await open(()=>app.emit("second-instance"));
   assert.notEqual(first,second);
   console.log("Reopened",await second.webContents.executeJavaScript("window.zaiqAPI.app.info().then(i=>i.version)"));
+  if(process.argv.includes("--peak")){
+    const result=await second.webContents.executeJavaScript(`(async()=>{
+      const wait=fn=>new Promise(resolve=>{
+        const check=()=>{const hit=fn();if(hit)resolve(hit);else requestAnimationFrame(check)};
+        check();
+      });
+      document.querySelector("aside nav button:nth-child(5)").click();
+      const details=await wait(()=>document.querySelector(".memory-details"));
+      details.open=true;
+      const button=await wait(()=>details.querySelector(".memory-peak button:enabled"));
+      const text=button.textContent;
+      button.click();
+      await wait(()=>button.textContent!==text);
+      await wait(()=>button.textContent===text);
+      const result=details.querySelector(".memory-peak p")?.textContent;
+      document.querySelector("aside nav button:first-child").click();
+      return result;
+    })()`);
+    console.log("15 s memory capture",result);
+    assert(Number(result?.match(/\((\d+)\)/)?.[1])>70);
+  }
   if(benchmark&&!process.argv.includes("--source"))assert.deepEqual(await second.webContents.executeJavaScript("window.zaiqAPI.desktop.verify()"),[]);
   if(process.argv.includes("--history")){
     const history=new (service("healthHistory").HealthHistory)({projectRoot:temp,onLog:assert.fail});

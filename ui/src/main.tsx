@@ -144,7 +144,7 @@ function Shell(){
               {" · "}{t("фоновые смены профиля и авто-реакция на паузе","background profile changes and automatic response paused")}</span>
               <button onClick={()=>nav("network")}>{t("Проверить сеть","Check network")}</button></div>}
             {recoveryNote&&<div className="banner" role="status">{recoveryNote}<button onClick={()=>setRecoveryNote("")}>{t("Понятно","Dismiss")}</button></div>}
-            {whatsNew&&page==="dashboard"&&<div className="banner"><span><strong>{t("Версия","Version")} {version}</strong> · {t("Новый установщик, уведомления об обновлениях и ускоренная загрузка истории","New installer, update notifications and faster history loading")}</span><button aria-label={t("Скрыть нововведения","Dismiss")} onClick={()=>{localStorage.setItem(whatsNewKey,"1");setWhatsNew(false)}}><X size={17}/></button></div>}
+            {whatsNew&&page==="dashboard"&&<div className="banner"><span><strong>{t("Версия","Version")} {version}</strong> · {t("«Авто» подбирает правила для сервисов отдельно. В разделе «Сеть» доступен замер частной памяти.","Auto tunes each service separately. Network now shows private RAM usage.")}</span><button aria-label={t("Скрыть нововведения","Dismiss")} onClick={()=>{localStorage.setItem(whatsNewKey,"1");setWhatsNew(false)}}><X size={17}/></button></div>}
             <div className="page-enter flex flex-col gap-4" key={page}>
               {page!=="dashboard"&&<h1 className="font-semibold">{title}</h1>}
               <Suspense fallback={<p>{t("Загрузка…","Loading…")}</p>}>

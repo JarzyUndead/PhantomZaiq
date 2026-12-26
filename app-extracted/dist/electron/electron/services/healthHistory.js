@@ -63,29 +63,53 @@ function appendPoints(points, items, cache) {
     }
     if (points.length > MAX_POINTS) points.splice(0, points.length - MAX_POINTS);
 }
-function readPoints(bytes) {
-    // The usual history is a compact JSON array. Decode a few hundred KiB at a
-    // time instead of keeping a second, full UTF-16 copy and all the parsed rows.
+async function readCompact(file, size) {
+    // Reuse a single buffer, including the tail of a partially read row. Keep
+    // incomplete UTF-8 characters as bytes until the next complete boundary.
     const blockSize = 256 * 1024;
-    if (bytes.length > blockSize && bytes[0] === 91 && bytes.at(-1) === 93) {
-        try {
-            const points = [], cache = new Map();
-            let start = 1;
-            while (start < bytes.length - 1) {
-                const marker = bytes.indexOf('},{"at":', start + blockSize);
-                const end = marker < 0 ? bytes.length - 1 : marker + 1;
-                appendPoints(points, JSON.parse("[" + bytes.toString("utf8", start, end) + "]"), cache);
-                start = end + 1;
-            }
-            return points;
-        } catch {
-            // A nested object in imported data can resemble a point boundary.
-            // Discard the partial result and validate the whole document below.
+    const bytes = Buffer.allocUnsafe(Math.min(blockSize, size));
+    const points = [], cache = new Map();
+    let position = 0, tail = 0;
+    while (position < size) {
+        const first = position === 0;
+        const length = Math.min(size-position, bytes.length-tail);
+        const {bytesRead} = await file.read(bytes, tail, length, position);
+        if (bytesRead !== length || (first && bytes[0] !== 91)) return null;
+        position += bytesRead;
+        const filled = tail + bytesRead;
+        let end = filled - 1;
+        if (position === size) {
+            if (bytes[end] !== 93) return null;
+        } else {
+            const marker = bytes.subarray(0, filled).lastIndexOf('},{"at":');
+            if (marker < 0) return null;
+            end = marker + 1;
         }
+        const chunk = bytes.toString("utf8", first ? 1 : 0, end);
+        appendPoints(points, JSON.parse(`[${chunk}]`), cache);
+        tail = bytes.copy(bytes, 0, end+1, filled);
     }
-    const points = [];
-    appendPoints(points, JSON.parse(bytes.toString("utf8")), new Map());
     return points;
+}
+async function readPoints(filePath) {
+    const file = await promises_1.open(filePath, "r");
+    try {
+        const {size} = await file.stat();
+        if (size > 256 * 1024) {
+            try {
+                const points = await readCompact(file, size);
+                if (points) return points;
+            } catch {
+                // A nested field in imported data may resemble a point boundary.
+            }
+        }
+        // Positional reads above leave the file cursor at the beginning.
+        const points = [];
+        appendPoints(points, JSON.parse(await file.readFile("utf8")), new Map());
+        return points;
+    } finally {
+        await file.close();
+    }
 }
 function* historyChunks(points) {
     // Preserve the exact compact JSON format, even when upgrading an existing copy.
@@ -109,7 +133,7 @@ class HealthHistory {
     }
     async load() {
         try {
-            this.points = readPoints(await promises_1.readFile(this.filePath));
+            this.points = await readPoints(this.filePath);
         }
         catch {
             this.points = [];
@@ -193,7 +217,7 @@ class HealthHistory {
         this.points.push(point);
         if(this.points.length>MAX_POINTS)this.points.shift();
         void this.persist();
-        this.options.onPoint(point);
+        this.options.onPoint(point, report);
         return point;
     }
     /** Фоновая проверка: только когда движок работает, иначе график бессмыслен. */
@@ -227,7 +251,8 @@ class HealthHistory {
         try {
             const report = await this.options.runCheck();
             const latest = this.options.getContext();
-            if (revision === this.revision && latest.engineRunning && latest.profileName === initial.profileName)
+            if (revision === this.revision && latest.engineRunning && latest.profileName === initial.profileName &&
+                latest.revision === initial.revision)
                 this.record(report, "auto");
         }
         catch (error) {

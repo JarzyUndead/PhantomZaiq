@@ -88,7 +88,14 @@ export default function Profiles({paused}:{paused:boolean}){
         <span>{progress&&`${progress.index+1}/${progress.totalProfiles} · ${progress.profileName}`}</span>
         <button className="pz-btn" onClick={()=>api.profiles.cancelTest().catch(e=>setMessage(String(e)))}>{t("Остановить","Stop")}</button>
       </div>:<button className="pz-btn" disabled={busy||dirty||paused||!items.length} onClick={test}>{t("Запустить тест","Run test")}</button>}
-      {scores.map(s=><div className="editor-row" key={s.profileId}><span>{s.profileName} · {s.error||`${s.score}%`}</span><small>✓ {s.passed} · × {s.failed} · {s.durationMs} ms</small></div>)}
+      {scores.map(s=><div className="editor-row" key={s.profileId}>
+        <span>{s.profileName} · {s.error||`${s.score}%`}</span>
+        {!s.error&&["Discord","YouTube"].map(label=>{
+          const row=s.services?.[label.toLowerCase()];
+          return row&&<small key={label}>{label} {row.passed}/{row.total}</small>;
+        })}
+        <small>✓ {s.passed} · × {s.failed} · {s.durationMs} ms</small>
+      </div>)}
     </section>
     <section className="pz-panel">
       <h2>{t("Снимки","Snapshots")}</h2>

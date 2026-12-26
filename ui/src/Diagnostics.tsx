@@ -87,6 +87,14 @@ export default function Diagnostics({mini}:{mini:boolean}){
     <section className="pz-panel">
       <h2>{t("Состояние системы","System status")}</h2>
       <p>{[status?.state,status?.profileName,status?.uptimeMs&&`${Math.floor(status.uptimeMs/1000)} s`].filter(Boolean).join(" · ")}</p>
+      {status?.state==="running"&&status.autoRules&&Object.keys(status.autoRules).length>0&&<details>
+        <summary>{t("Правила HTTPS в «Авто»","Auto HTTPS rules")}</summary>
+        {Object.entries(status.autoRules).map(([key,name])=><div className="editor-row" key={key}>
+          <span>{({discord:"Discord",youtube:"YouTube",googlevideo:"Googlevideo (YouTube)"} as Record<string,string>)[key]??key}</span>
+          <span>{name}</span>
+        </div>)}
+        <small>{t("Проверяется ответ HTTPS. Голос Discord и воспроизведение видео нужно проверить в самих сервисах.","Checks HTTPS responses. Test Discord voice and video playback in the apps.")}</small>
+      </details>}
       {status?.error&&<p role="alert">{status.error}</p>}
       {status&&checks.map(([name,ok,detail])=><div key={name} className="editor-row"><span><b className={ok?"check-ok":"check-warning"}>{ok?"✓":"!"}</b> {name}</span>{detail}</div>)}
       <div className="pz-btn-row">

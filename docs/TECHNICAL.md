@@ -1,6 +1,14 @@
 # PhantomZaiq — техническая документация
 
-Документ описывает архитектуру PhantomZaiq 3.1.5 (форк Zaiq для Windows 10/11 x64).
+Документ описывает архитектуру PhantomZaiq для Windows 10/11 x64.
+
+## Изменения 3.1.6
+
+`adaptiveRules.js` формирует план для встроенного `auto` в `ProfileStore.resolve()`. Сначала идут исключения отключённых сервисов и отдельные правила Discord Voice и Media, затем HTTPS для Googlevideo, Discord, YouTube и сохранённых сервисов. Из совместимых пресетов заимствуются только операции для полезной нагрузки. Общие фильтры, файлы и параметры драйвера остаются у исходного профиля. Выученные домены без категории передаются через отдельные `list-pz-site-N-active.txt`. При остановке движка приложение удаляет созданные им файлы с неизменённым содержимым.
+
+`HealthHistory` передаёт `AutoBypass.observeReport` полные отчёты, полученные при работающем двигателе. Вызов `tuneRules` сохраняет `presetId=auto`, меняет одну группу HTTPS, перепроверяет исходно доступные адреса и сохраняет результат только после повторного успешного ответа. Перезапуск или остановка вручную отменяют отложенный откат по счётчику `ProcessManager.revision`. При паузе откат ожидает возобновления автоматики. Ранжирование использует последние семь дней истории по сервисам и последний актуальный отчёт сравнения. Старые отчёты без поля `services` остаются читаемыми. Три адреса Google и Cloudflare добавлены в карту категорий: теперь все 59 целей HTTPS относятся к 33 сервисам.
+
+При загрузке компактного `history.json` используется один буфер 256 КиБ с переносом неполной строки. На странице «Сеть» `PzMonitor.exe` по запросу получает частные рабочие наборы процессов Electron через `GetProcessMemoryInfo` (`PROCESS_MEMORY_COUNTERS_EX2`). При отсутствии хотя бы одного значения отображается полная сумма рабочих наборов с пояснением. По отдельной команде в течение 15 секунд собираются максимумы частной памяти, рабочих наборов и выделенной памяти. Этот замер пропускает опрос сетевых адаптеров. [Инструкция для проверки](RELEASE_NOTES_v3.1.6.md).
 
 ## Изменения 3.1.5
 
@@ -77,7 +85,7 @@ PhantomZaiq состоит из четырёх основных частей:
 
 ## Автоподбор стратегий (`AutoBypass`)
 
-`AutoBypass` опрашивает `runtime/lists/list-auto.txt` каждую секунду.
+`AutoBypass` опрашивает `runtime/lists/list-auto.txt` каждую секунду при работающем движке. Ниже описан исходный механизм 3.1.5; в 3.1.6 для встроенного «Авто» действует раздельный подбор, описанный выше.
 
 1. **Обнаружение доменов.** При первом тике набор известных доменов инициализируется текущим содержимым файла; новые строки попадают в очередь с записью в журнал.
 2. **Перепроверка при запуске движка (3.0.0).** При переходе движка из «не запущен» в «запущен» в очередь добавляются выученные домены, для которых:
@@ -158,7 +166,7 @@ PhantomZaiq состоит из четырёх основных частей:
 
 ## Сборка, тесты и релиз
 
-Требования: Windows x64, Node.js 24+, npm, Python 3.12+ (Pillow), NSIS 3 (в выпуске 3.1.5 использована версия 3.13), .NET Framework 4.8 (`csc.exe`, WPF), папка готовой Electron-среды (установленный PhantomZaiq) для упаковки установщика.
+Требования: Windows x64, Node.js 24+, npm, Python 3.12+ (Pillow), NSIS 3 (в выпусках 3.1.5 и 3.1.6 использована версия 3.13), .NET Framework 4.8 (`csc.exe`, WPF), папка готовой Electron-среды (установленный PhantomZaiq) для упаковки установщика.
 
 ```powershell
 # зависимости
@@ -190,7 +198,7 @@ python -B scripts\test_portable_update.py
 - `build-installer.ps1` параметры: `-SourceInstallDir`, `-Makensis`, `-CertificateThumbprint` (подпись через `Set-AuthenticodeSignature`, без сертификата пропускается). Сначала скрипт собирает пакет NSIS и встраивает его в мастер WPF. Затем добавляет `portable.flag`, исходные настройки и списки из репозитория и создаёт Portable-архив.
 - `ui/version.mjs` обновляет версию ресурсов `PhantomZaiq.exe` через `rcedit`; версия берётся из `app-extracted/package.json` и должна совпадать с `ui/package.json`.
 - **CI** (`.github/workflows/windows.yml`): на `push`/`pull_request` — `windows-latest`, Node 24, `npm install --omit=dev` в `app-extracted`, `scripts/build.ps1 -NoDeploy`, установка Chromium и `npm test` в `ui`, выгрузка `build/app.asar` и `PzMonitor.exe`. Ручной запуск (`workflow_dispatch`, `installer=true`) — job `installer` на self-hosted runner `phantomzaiq-build` с окружением `windows-release` и переменной `PZ_RUNTIME`.
-- **Тесты**: `scripts/selftest.js` и `scripts/workspace-test.js` (конфигурация, сетевые компоненты, настройки, снимки, DPAPI), `scripts/regression.test.js` (регрессионные проверки), `ui/tests/app.spec.js` (Playwright с тестовым API), `test_portable_update.py` (включая 3.1.0 → 3.1.5 → 3.1.0), `check-release.py`.
+- **Тесты**: `scripts/selftest.js` и `scripts/workspace-test.js` (конфигурация, сетевые компоненты, настройки, снимки, DPAPI), `scripts/regression.test.js` (регрессионные проверки), `ui/tests/app.spec.js` (Playwright с тестовым API), `test_portable_update.py` (включая 3.1.0 → 3.1.6 → 3.1.0), `check-release.py`.
 - **Артефакты релиза**: `dist/PhantomZaiq-Setup-<version>.exe`, `PhantomZaiq-Portable-<version>.zip` и `.sha256` для каждого. Каталоги `dist/`, `build/`, `backup-original/`, `installer/stage/`, `node_modules/`, `ui/test-results/`, `app-extracted/dist/renderer/v2/`, `integrity.json`, `resources/assets/PzMonitor.exe` и пользовательские данные исключены из git (`.gitignore`).
 
 ## Безопасность и ограничения

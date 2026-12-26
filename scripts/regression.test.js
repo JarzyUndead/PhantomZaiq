@@ -12,6 +12,8 @@ const { TikTokBypass } = service("tiktokBypass");
 const { ProcessManager } = service("processManager");
 const { StrategyTester } = service("strategyTester");
 const { AutoBypass } = service("autoBypass");
+const {rankedFor, compatible, scopeFor, RULE_TTL} = service("adaptiveRules");
+const {StrategyTestStore} = service("strategyTestStore");
 const { AutoReaction } = service("autoReaction");
 const { ProfileStore } = service("profileStore");
 const { ListManager } = service("listManager");
@@ -524,6 +526,38 @@ test("DoH cancellation skips outstanding batches and leaves user entries unchang
   assert.equal(dns.isApplied(), false);
 });
 
+test("DNS trials confirm the tested IP and undo a failed or cancelled change",async t=>{
+  const {dns,hostsPath}=dnsFixture(t);
+  fs.writeFileSync(hostsPath,"# local settings\r\n");
+  await dns.apply();
+  const before=fs.readFileSync(hostsPath,"utf8");
+  const host="video.example", ip="192.0.2.34";
+  dns.resolveDoh=async()=>["192.0.2.77"];
+  let observed;
+  assert.equal(await dns.tryDynamicDomain(host,ip,async()=>{
+    observed=fs.readFileSync(hostsPath,"utf8");
+    return false;
+  },()=>true),false);
+  assert(observed.includes(`${ip} ${host}`));
+  assert(!observed.includes("192.0.2.77"));
+  assert.deepEqual(dns.getDynamicDomains(),[]);
+  assert(!fs.existsSync(dns.dynamicPath));
+  assert.equal(fs.readFileSync(hostsPath,"utf8"),before);
+  let cleanup;
+  assert.equal(await dns.tryDynamicDomain(host,ip,async()=>{
+    cleanup=dns.restore();
+    return true;
+  },()=>true),false);
+  await cleanup;
+  assert.equal(fs.readFileSync(hostsPath,"utf8"),"# local settings\r\n");
+  assert(!fs.existsSync(dns.dynamicPath));
+  assert.equal(await dns.tryDynamicDomain(host,ip,async()=>true,()=>true),true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(dns.dynamicPath)).domains,[host]);
+  assert.equal(dns.getHostAddress(host),ip);
+  await dns.restore();
+  assert.equal(fs.readFileSync(hostsPath,"utf8"),"# local settings\r\n");
+});
+
 test("PAC is never installed without a readable and durable previous value", t => {
   const proxy = new TikTokBypass(sandbox(t));
   proxy.pacUrl = () => "http://127.0.0.1:12345/tiktok.pac";
@@ -655,6 +689,395 @@ test("disabled domains are not queued or checked from a previously filled queue"
   await bypass.processQueue();
   assert.equal(probes, 0);
   assert.deepEqual(bypass.queue, []);
+});
+
+test("Auto isolates voice, HTTPS and video; manual presets and clones stay untouched", async t => {
+  const options = sandbox(t);
+  fs.cpSync(path.join(__dirname, "../resources/config"), path.join(options.projectRoot,"config"), {recursive:true});
+  const store = new ProfileStore(options);
+  const baseline = await store.resolve("auto");
+  const names = baseline.preset.profiles.map(p => p.name);
+  assert(names.indexOf("Discord Voice") < names.indexOf("Auto QUIC"));
+  assert(names.indexOf("Auto HTTPS googlevideo") < names.indexOf("Youtube"));
+  assert(names.includes("GameFilter UDP"));
+  const find = (plan, name) => plan.preset.profiles.find(row => row.name === name).args;
+  assert(find(baseline, "Discord Voice").includes("--filter-l7=discord,stun"));
+  assert(find(baseline, "Auto HTTPS discord").some(a => a.includes("discord.gg") && !a.includes("youtube.com")));
+  assert(find(baseline, "Auto HTTPS youtube").every(a => !a.includes("googlevideo.com")));
+  assert.equal(scopeFor("rr1.googlevideo.com","youtube"),"googlevideo");
+  assert.equal(scopeFor("notgooglevideo.com","youtube"),"youtube");
+  const choices = new Map([["discord","origin"],["youtube","stealth-2"],["site:local.example","vector"]]);
+  const mixed = await store.resolve("auto",{choices});
+  assert.equal(mixed.labels.discord,"Origin");
+  assert.equal(mixed.labels.youtube,"Stealth II");
+  assert(!JSON.stringify(mixed.labels).includes("local.example"));
+  assert(!mixed.args.join(" ").includes("local.example"));
+  assert.deepEqual(mixed.siteHosts,["local.example"]);
+  const lists=path.join(options.projectRoot,"runtime/lists");
+  fs.mkdirSync(lists,{recursive:true});
+  const {writeSiteLists}=service("adaptiveRules");
+  const cleanup=writeSiteLists(options.projectRoot,mixed.siteHosts);
+  assert.equal(fs.readFileSync(path.join(lists,"list-pz-site-0-active.txt"),"utf8"),"^local.example\n");
+  cleanup();
+  assert.deepEqual(fs.readdirSync(lists),[]);
+  assert.throws(()=>writeSiteLists(options.projectRoot,["x.example\nextra.example"]));
+  assert.deepEqual(find(baseline, "Discord Voice"),find(mixed, "Discord Voice"));
+  assert.deepEqual(find(baseline, "Auto HTTPS googlevideo"),find(mixed, "Auto HTTPS googlevideo"));
+  assert.deepEqual(find(baseline, "GameFilter UDP"),find(mixed, "GameFilter UDP"));
+  assert.equal(mixed.args.filter(a => a.startsWith("--blob=zero4:")).length,1);
+  assert(find(mixed, "Auto HTTPS discord").includes("--import=h"));
+  assert.deepEqual(await store.resolve("vector",{choices}),await store.resolve("vector"));
+  const clone = await store.clone("auto","Test");
+  assert(!(await store.resolve(clone.id,{choices})).args.some(a => a.startsWith("--name=Auto HTTPS")));
+  const off = await store.resolve("auto",{choices,disabled:["discord","youtube"]});
+  assert.deepEqual(off.labels,{});
+  assert(!off.args.some(arg => arg.startsWith("--name=Discord")));
+  assert(find(off,"Disabled udp").some(arg => arg.includes("discord.media") && arg.includes("googlevideo.com")));
+  assert.equal(find(off,"Disabled tcp").some(arg => arg.includes("lua-desync")),false);
+  await assert.rejects(store.resolve("auto",{choices,disabled:["discord"],trial:"discord"}));
+  assert.deepEqual((await store.resolve("auto")).args,baseline.args);
+});
+
+test("all configured HTTPS targets are mapped; only supported donor actions enter Auto", async () => {
+  const root=path.join(__dirname,"../resources");
+  const {loadServiceDomainMap,matchesAnyRoot}=service("serviceRouting");
+  const map=loadServiceDomainMap(root);
+  for(const item of require("../resources/config/targets.json").targets.filter(t=>t.kind==="https"))
+    assert(matchesAnyRoot(new URL(item.url).hostname,map.get(item.category)),item.key);
+  const store = new ProfileStore({projectRoot:root});
+  for(const {id} of (await store.list()).filter(p=>p.builtin&&compatible(p.id))){
+    const choices=new Map(["discord","googlevideo","youtube","cloudflare"].map(scope=>[scope,id]));
+    const plan=await store.resolve("auto",{choices});
+    assert.equal(Object.keys(plan.labels).length,4);
+    for (const row of plan.preset.profiles.filter(p=>p.name.startsWith("Auto HTTPS"))){
+      assert(row.args.includes("--filter-tcp=443"));
+      assert.equal(row.args.filter(arg=>arg.startsWith("--hostlist-domains=")).length,1);
+      assert(!row.args.some(arg=>/^--(?:filter-udp|applist|wf-|hostlist-auto|lua-init)/.test(arg)));
+      if (row.args.some(arg=>arg.includes("zero4"))) assert(plan.args.includes("--blob=zero4:0x00000000"));
+    }
+  }
+});
+
+test("Auto compares distinct HTTPS actions even if several high-scoring profiles share the same ones",async t=>{
+  const {watcher,deps}=adaptiveFixture(t);
+  deps.profiles=new ProfileStore({projectRoot:path.join(__dirname,"../resources")});
+  deps.getRankedProfileIds=()=>["nova","helix","lite-prime","nimbus","lab","lite","origin"];
+  const rows=await watcher.pickCandidates("auto","youtube","youtube");
+  assert.deepEqual(rows.map(row=>row.id),["helix","nimbus","origin"]);
+  const signatures=deps.profiles.ruleSignatures("youtube");
+  assert.equal(new Set(["auto",...rows.map(row=>row.id)].map(id=>signatures.get(id))).size,4);
+});
+
+test("the real profile store and manager apply per-service choices and clean up learned lists",async t=>{
+  const pm=fakeEngine(t);
+  const dir=pm.projectRoot;
+  for(const name of ["config","runtime/lists"])
+    fs.cpSync(path.join(__dirname,"../resources",name),path.join(dir,name),{recursive:true});
+  pm.profiles=new ProfileStore({projectRoot:dir});
+  pm.prepare=()=>{service("serviceRouting").writeActiveLists(dir,[]);return []};
+  pm.getAutoRules=()=>new Map([["discord","origin"],["site:test.example","vector"]]);
+  const commands=[];
+  t.mock.method(require("node:child_process"),"spawn",(_,args)=>{
+    commands.push(args);
+    const child=Object.assign(new EventEmitter(),{pid:commands.length,exitCode:null});
+    child.kill=()=>{child.exitCode=0;child.emit("exit",0)};
+    queueMicrotask(()=>child.emit("spawn"));
+    return child;
+  });
+  const list=path.join(dir,"runtime/lists/list-pz-site-0-active.txt");
+  assert.equal((await pm.start("auto")).autoRules.discord,"Origin");
+  assert(fs.existsSync(list));
+  assert(!commands[0].join(" ").includes("test.example"));
+  const before=pm.revision;
+  const run=pm.start("auto",{scope:"discord",choices:new Map([["discord","vector"]])});
+  assert.equal(pm.revision,before+1);
+  assert.equal((await run).autoRules.discord,"Vector");
+  assert(!fs.existsSync(list));
+  assert.equal((await pm.start("auto")).autoRules.discord,"Origin");
+  await pm.stop();
+  assert(!fs.existsSync(list));
+  assert.equal(pm.currentStatus().autoRules,undefined);
+  assert.equal(commands.length,3);
+});
+
+function adaptiveFixture(t) {
+  const options = sandbox(t);
+  const ids = ["auto","origin","vector","stealth-3","stealth-2","nimbus","cascade","lab"];
+  const targets = [
+    ["DiscordGateway","discord","gateway.discord.gg"], ["DiscordCDN","discord","cdn.discordapp.com"],
+    ["YouTubeWeb","youtube","www.youtube.com"], ["YouTubeVideoRedirect","youtube","redirector.googlevideo.com"],
+    ["GoogleMain","google","www.google.com"]
+  ].map(([key,category,host])=>({key,category,url:`https://${host}`,kind:"https"}));
+  const initial = {state:"running", profileId:"auto", startedAt:new Date(100).toISOString()};
+  const state = {active:initial, calls:[], probes:[], current:new Map(), paused:false, held:false, blocked:[]};
+  const pm = {
+    revision:1, currentStatus:()=>state.active, setHoldCleanup:v=>state.held=v, emitStatus(){},
+    start:async (id, trial)=>{
+      assert.equal(id,"auto");
+      pm.revision++;
+      state.calls.push(trial?.choices.get(trial.scope) ?? "restore");
+      state.current=trial?.choices ?? watcher.activeRules();
+      state.active=state.launch?.(trial) ?? initial;
+      return state.active;
+    }
+  };
+  const deps = {...options, processManager:pm, paused:()=>state.paused,
+    loadTargets:()=>({targets:targets.filter(row=>!state.blocked.includes(row.category))}),
+    profiles:{list:async()=>ids.map(id=>({id,builtin:true,name:id}))},
+    options:{deferWhileGaming:false, startDelayMs:0, settleMs:0, confirmMs:0},
+    getRankedProfileIds:()=>["origin","vector","nimbus"],
+    categoryForHost:host=>targets.find(row=>new URL(row.url).hostname===host)?.category,
+    tcpReachable:async()=>({reachable:true,ips:["192.0.2.1"],open:["192.0.2.1"]}),
+    healthCheck:{checkSite:async(host,timeout,options)=>{
+      state.probes.push(host);
+      assert.equal(options.fresh,true);
+      return {status:state.respond(host)?"ok":"timeout"};
+    }},
+    onProfileSelected:()=>assert.fail("Auto must not save a global donor preset")
+  };
+  const watcher=new AutoBypass(deps);
+  state.respond=host=>host!=="gateway.discord.gg" || state.current.has("discord");
+  const report = (...failed)=>({startedAt:new Date().toISOString(),
+    results:targets.map(row=>({...row,status:failed.includes(row.key)?"timeout":"ok"}))});
+  t.after(async()=>{watcher.stop();await watcher.pendingSave});
+  return {watcher,state,pm,report,deps};
+}
+
+test("a failed gateway check outside list-auto selects a rule twice verified without losing video",async t=>{
+  const {watcher,state,report,deps}=adaptiveFixture(t);
+  state.respond=host=>{
+    const rule=state.current.get("discord");
+    if(host==="gateway.discord.gg")return !!rule;
+    if(host==="redirector.googlevideo.com")return rule!=="origin";
+    return true;
+  };
+  watcher.observeReport(report("DiscordGateway","DiscordCDN"));
+  assert.equal(watcher.pendingChecks.size,1);
+  await watcher.processQueue();
+  assert.deepEqual(state.calls,["origin","vector"]);
+  assert.equal(watcher.activeRules().get("discord"),"vector");
+  assert.equal(state.probes.filter(host=>host==="gateway.discord.gg").length,6);
+  assert(!state.held && !watcher.isTuning());
+  await watcher.pendingSave;
+  const reloaded=new AutoBypass(deps);
+  await reloaded.loadState();
+  assert.equal(reloaded.activeRules().get("discord"),"vector");
+  state.respond=host=>host!=="redirector.googlevideo.com" || state.current.has("googlevideo");
+  watcher.observeReport(report("YouTubeVideoRedirect"));
+  await watcher.processQueue();
+  assert.deepEqual(Object.fromEntries(state.current),{discord:"vector",googlevideo:"origin"});
+  assert.equal(state.active.profileId,"auto");
+  await watcher.pendingSave;
+});
+
+test("unsuccessful checks restore Auto, avoid rapid retries and rotate donors",async t=>{
+  const {watcher,state,report}=adaptiveFixture(t);
+  state.respond=host=>host!=="gateway.discord.gg";
+  watcher.observeReport(report("DiscordGateway"));
+  await watcher.processQueue();
+  assert.deepEqual(state.calls,["origin","vector","nimbus","restore"]);
+  assert.equal(watcher.activeRules().size,0);
+  assert.equal(watcher.getState().outcomes["gateway.discord.gg"].failed,true);
+  watcher.observeReport(report("DiscordGateway"));
+  assert.equal(watcher.pendingChecks.size,0);
+  const next=await watcher.pickCandidates("stealth-3","discord","discord");
+  assert(next.every(p=>!state.calls.includes(p.id)));
+  await watcher.pendingSave;
+});
+
+test("an explicit stop or same-profile restart during a rule check wins over rollback",async t=>{
+  for(const next of ["stopped","running"]){
+    const {watcher,state,report,pm}=adaptiveFixture(t);
+    state.respond=host=>{
+      if (state.calls.length) {pm.revision++;state.active={state:next,profileId:"auto"}}
+      return host!=="gateway.discord.gg";
+    };
+    watcher.observeReport(report("DiscordGateway"));
+    await watcher.processQueue();
+    assert.deepEqual(state.calls,["origin"]);
+    assert(!state.held && !watcher.isTuning() && !watcher.activeRules().size);
+  }
+});
+
+test("paused trials roll back only after resuming; engine errors restore immediately",async t=>{
+  for (const error of [false,true]) {
+    const {watcher,state,report}=adaptiveFixture(t);
+    state.launch=trial=>{
+      if (!trial) return;
+      if(error)return {state:"error",profileId:"auto"};
+      state.paused=true;
+    };
+    watcher.observeReport(report("DiscordGateway"));
+    await watcher.processQueue();
+    if(!error){
+      await watcher.tick();
+      assert.deepEqual(state.calls,["origin"]);
+      state.paused=false;
+      await watcher.tick();
+    }
+    assert.deepEqual(state.calls,["origin","restore"]);
+    assert(!watcher.activeRules().size && !state.held);
+  }
+});
+
+test("transient, disabled, stale, offline and manually selected checks never switch rules",async t=>{
+  const {watcher,state,report}=adaptiveFixture(t);
+  const failed=report("DiscordGateway");
+  watcher.observeReport({...failed,startedAt:new Date(0).toISOString()});
+  state.paused=true;
+  watcher.observeReport(failed);
+  state.paused=false;
+  state.blocked=["discord"];
+  watcher.observeReport(failed);
+  state.blocked=[];
+  watcher.observeReport(report(...failed.results.map(row=>row.key)));
+  state.active={state:"running",profileId:"origin"};
+  watcher.observeReport(failed);
+  assert.equal(watcher.pendingChecks.size,0);
+  state.active={state:"running",profileId:"auto"};
+  state.respond=()=>true;
+  watcher.observeReport(failed);
+  await watcher.processQueue();
+  assert.equal(state.probes.length,1);
+  assert.deepEqual(state.calls,[]);
+  await watcher.pendingSave;
+});
+
+test("reported outages rotate between services and survive a temporary engine restart",async t=>{
+  const {watcher,state,report}=adaptiveFixture(t);
+  const outage=report("DiscordGateway","YouTubeWeb","YouTubeVideoRedirect");
+  state.respond=()=>true;
+  watcher.observeReport(outage);
+  assert.deepEqual([...watcher.pendingChecks.keys()],["discord","youtube"]);
+  watcher.tuning=true;
+  const original=state.active;
+  state.active={state:"stopping"};
+  await watcher.tick();
+  state.active=original;
+  watcher.tuning=false;
+  assert.equal(watcher.pendingChecks.size,2);
+  await watcher.processQueue();
+  watcher.observeReport(outage);
+  assert.equal([...watcher.pendingChecks.keys()][0],"googlevideo");
+  await watcher.pendingSave;
+});
+
+test("a game, an excluded host and the hourly limit prevent disruptive changes",async t=>{
+  const {watcher,state,report,deps}=adaptiveFixture(t);
+  const fail=()=>watcher.observeReport(report("DiscordGateway"));
+  const lists=path.dirname(watcher.filePath);
+  fs.mkdirSync(lists,{recursive:true});
+  const excluded=path.join(lists,"list-exclude-user.txt");
+  fs.writeFileSync(excluded,"# user\ndiscord.gg\n");
+  let attempts=0;
+  watcher.tryDnsFix=async()=>{attempts++;return null};
+  fail();
+  await watcher.processQueue();
+  assert.equal(attempts,0);
+  fs.writeFileSync(excluded,"^discord.gg\n");
+  assert.equal(await watcher.excluded("gateway.discord.gg"),false);
+  watcher.options.deferWhileGaming=true;
+  watcher.detectGamingOrStreaming=async()=>"FortniteClient-Win64-Shipping.exe";
+  fail();
+  await watcher.processQueue();
+  assert.equal(watcher.retryTimers.size,1);
+  assert.equal(attempts,0);
+  assert.deepEqual(state.calls,[]);
+  watcher.stop();
+  assert.equal(watcher.retryTimers.size,0);
+  const next=new AutoBypass(deps);
+  next.autoTuneCount=next.options.maxAutoTunePerSession;
+  next.observeReport(report("DiscordGateway"));
+  await next.processQueue();
+  assert.deepEqual(state.calls,[]);
+  next.stop();
+});
+
+test("Auto expires old rules during long sessions and preserves the ten working choices at capacity",async t=>{
+  const {watcher,state,report}=adaptiveFixture(t);
+  for(let i=0;i<10;i++)watcher.rules.set(`site:${i}.example`,{profileId:"vector",at:new Date().toISOString()});
+  watcher.observeReport(report("DiscordGateway"));
+  await watcher.processQueue();
+  assert.deepEqual(state.calls,[]);
+  watcher.rules.get("site:1.example").at=new Date(Date.now()-RULE_TTL-10).toISOString();
+  watcher.observeReport(report("DiscordGateway"));
+  await watcher.processQueue();
+  assert.equal(watcher.activeRules().size,10);
+  assert.equal(watcher.activeRules().get("discord"),"origin");
+  assert(!watcher.activeRules().has("site:1.example"));
+  await watcher.pendingSave;
+});
+
+test("unverified DNS answers and expired or invalid rule entries are not applied",async t=>{
+  const {watcher,deps,state}=adaptiveFixture(t);
+  const old=new Date(Date.now()-RULE_TTL-10).toISOString();
+  const at=new Date().toISOString();
+  fs.writeFileSync(watcher.stateFilePath,JSON.stringify({rules:{
+    discord:{profileId:"vector",at:old},youtube:{profileId:"stealth-4",at},
+    "site:bad,--new":{profileId:"origin",at}, "site:removed.example":{profileId:"origin",at}
+  }}));
+  await watcher.loadState();
+  assert.equal(watcher.activeRules().size,0);
+  let additions=0,probes=0;
+  deps.dnsBypass={tryDynamicDomain:async()=>{additions++;return false}};
+  watcher.resolveDoh=async()=>["192.0.2.2"];
+  watcher.checkIps=async list=>list;
+  deps.healthCheck.probeHttps=async(url,ms,options)=>{
+    assert.equal(options.address,"192.0.2.2");probes++;return {status:"fail"};
+  };
+  await watcher.tryDnsFix("gateway.discord.gg",state.active);
+  assert.equal(probes,1);
+  assert.equal(additions,0);
+});
+
+test("profile comparison includes gateway and video, stores per-service evidence, ignores skipped probes",async t=>{
+  const targets=require("../resources/config/targets.json").targets;
+  const seen=new Set();
+  const tester=comparison({
+    getStatus:async()=>({state:"stopped"}),start:async id=>({state:"running",profileId:id}),stop:async()=>{}
+  },{loadTargets:()=>({targets}),healthCheck:{check:async(config,options)=>{
+    assert(options.fresh);
+    const results=config.targets.filter(row=>row.key!=="DiscordUpdates").map(row=>{
+      seen.add(row.key);
+      return {...row,status:"ok"};
+    });
+    return {results,passed:results.length,failed:0,total:results.length};
+  }}});
+  const report=await tester.run(undefined,{settleMs:150});
+  assert(seen.has("DiscordGateway")&&seen.has("YouTubeVideoRedirect"));
+  const options=sandbox(t), store=new StrategyTestStore(options);
+  await store.save(report);
+  const copy=new StrategyTestStore(options);
+  await copy.load();
+  const result=copy.latest().results[0];
+  assert.deepEqual(result.services.discord,{passed:3,total:3});
+  assert.deepEqual(result.services.youtube,{passed:4,total:4});
+  result.services.discord.total=0;
+  assert.equal(copy.latest().results[0].services.discord.total,3);
+  const configured=["a","b"].map(id=>({id,name:id,builtin:true}));
+  const points=configured.map(({name},i)=>({engineRunning:true,profileName:name,at:new Date().toISOString(),
+    categories:[{name:"discord",passed:i?4:1,total:4},{name:"youtube",passed:i?1:4,total:4}]}));
+  assert.equal(rankedFor("discord",null,points,configured)[0],"b");
+  assert.equal(rankedFor("youtube",null,points,configured)[0],"a");
+});
+
+test("private working sets never mix partial Windows counters with shared pages",()=>{
+  const {sample}=service("desktop");
+  const metrics=[10,20].map(size=>({type:"GPU",cpu:{percentCPUUsage:0},memory:{workingSetSize:size*1024}}));
+  const read=last=>sample("0|0|0|1|Wi-Fi|1500||"+last,null,metrics);
+  const result=read("4194304,8388608");
+  const {memorySample}=service("desktop");
+  const peak=memorySample("4194304,8388608",metrics.map(m=>({...m,memory:{...m.memory,privateBytes:40000}})));
+  assert.equal(peak.privateMiB,12);
+  assert.equal(peak.memory,30);
+  assert.equal(peak.commitMiB,78);
+  assert.equal(result.memory,30);
+  assert.equal(result.privateMiB,12);
+  assert.deepEqual(result.processes.map(p=>p.privateMiB),[4,8]);
+  for (const bad of ["","4194304","4,","x,8388608","-1,8388608"]){
+    assert.equal(read(bad).privateMiB,undefined);
+    assert.equal(read(bad).memory,30);
+  }
 });
 
 test("process selection requires a matching executable path in the current copy", {skip: process.platform !== "win32"}, async () => {

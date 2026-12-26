@@ -480,6 +480,39 @@ var DnsBypass = class {
   getDynamicDomains() {
     return [...this.dynamicDomains];
   }
+  // Test the exact IP that passed HTTPS. A second DoH lookup can return a
+  // different CDN endpoint. Commit only the hostname after confirmation.
+  tryDynamicDomain(host, address, confirm, active) {
+    const revision = this.revision;
+    return this.enqueue(async () => {
+      if (revision !== this.revision || !this.isEnabled() || !active() ||
+          !import_node_net2.default.isIPv4(address) || normalizeDomain(host) !== host ||
+          !host.includes(".") || host.length > 253 || this.domains.includes(host) ||
+          this.overrides.has(host) || this.dynamicDomains.has(host) ||
+          matchesAnyRoot(host, collectDisabledRoots(this.serviceDomains, this.getDisabledCategories()))) return false;
+      const previous = this.dynamicDomains;
+      const applied = this.applied;
+      this.dynamicDomains = new Set([...previous, host].slice(-MAX_DYNAMIC_DOMAINS));
+      let accepted = false;
+      try {
+        await this.applyNow(revision, {host,address});
+        if (revision !== this.revision || !active() || this.getHostAddress(host) !== address ||
+            !await confirm() || revision !== this.revision || !active() || !this.isEnabled()) return false;
+        accepted = true;
+        await this.saveDynamic();
+        return true;
+      } finally {
+        if (!accepted) {
+          this.dynamicDomains = previous;
+          // restore() increments the revision and queues its own cleanup.
+          if (revision === this.revision) {
+            if (applied) await this.applyNow(revision);
+            else await this.restoreNow();
+          }
+        }
+      }
+    });
+  }
   /** Добавить домены в динамический DNS-обход (переживают перезапуск приложения). */
   async addDynamicDomains(hosts) {
     const roots = collectDisabledRoots(this.serviceDomains, this.getDisabledCategories());
@@ -548,7 +581,7 @@ var DnsBypass = class {
     this.queue = next;
     return next;
   }
-  async applyNow(revision) {
+  async applyNow(revision, candidate) {
     if (revision !== this.revision || (this.systemDns && process.platform !== "win32")) return;
     if (!this.isEnabled()) {
       await this.restoreNow();
@@ -586,7 +619,7 @@ var DnsBypass = class {
         if (domain === void 0) break;
         resolved.push({
           domain,
-          addresses: await this.resolveDoh(domain)
+          addresses: candidate?.host === domain ? [candidate.address] : await this.resolveDoh(domain)
         });
       }
     });

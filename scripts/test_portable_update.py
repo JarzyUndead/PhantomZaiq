@@ -108,7 +108,7 @@ class PortableTests(unittest.TestCase):
         unpack(before, checksum(before), app)
         asar = app / "resources/app.asar"
         original = digest(asar)
-        files = ["core/profiles.json", "core/settings.json.last-good", "core/router.json",
+        files = ["core/profiles.json", "core/settings.json.last-good", "core/router.json", "core/auto-bypass.json",
                  "core/dns-bypass-dynamic.json", "core/tiktok.json", "core/strategy-tests.json",
                  "runtime/lists/list-main-user.txt", "runtime/lists/list-auto.txt",
                  "portable-data/desktop-v2.json", "portable-data/desktop-v2.json.bak",

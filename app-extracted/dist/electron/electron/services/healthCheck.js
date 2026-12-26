@@ -259,7 +259,7 @@ var HealthCheck = class {
       selected,
       concurrency,
       async (target) => {
-        const result = await this.checkTarget(target, timeoutMs);
+        const result = await this.checkTarget(target, timeoutMs, {fresh:options.fresh === true});
         if (result.status !== "ok") {
           failedCount += 1;
           if (failFast !== null && failedCount >= failFast) stopLaunching = true;
@@ -281,7 +281,7 @@ var HealthCheck = class {
     };
   }
   /** Проверяет произвольный адрес: HTTPS-доступность или ping для IP. */
-  async checkSite(host, timeoutMs = DEFAULT_TIMEOUT_MS) {
+  async checkSite(host, timeoutMs = DEFAULT_TIMEOUT_MS, options = {}) {
     const clean = host.trim();
     if (/\s/.test(clean)) throw new Error("Адрес не должен содержать пробелы");
     if (clean.length === 0) throw new Error("\u0423\u043A\u0430\u0436\u0438\u0442\u0435 \u0434\u043E\u043C\u0435\u043D \u0438\u043B\u0438 IP-\u0430\u0434\u0440\u0435\u0441");
@@ -294,14 +294,14 @@ var HealthCheck = class {
       kind: "https",
       url: isUrl ? clean : `https://${clean}`
     };
-    return this.checkTarget(target, clamp(timeoutMs, 500, 3e4));
+    return this.checkTarget(target, clamp(timeoutMs, 500, 3e4), options);
   }
   selectTargets(config, keys) {
     if (!keys || keys.length === 0) return config.targets;
     const wanted = new Set(keys);
     return config.targets.filter((target) => wanted.has(target.key));
   }
-  async checkTarget(target, timeoutMs) {
+  async checkTarget(target, timeoutMs, options) {
     const base = {
       key: target.key,
       category: target.category,
@@ -311,17 +311,19 @@ var HealthCheck = class {
     if (target.kind === "ping") {
       return { ...base, ...await this.ping(target.host, timeoutMs) };
     }
-    return { ...base, ...await this.probeHttps(target.url, timeoutMs) };
+    return { ...base, ...await this.probeHttps(target.url, timeoutMs, options) };
   }
-  async probeHttps(url, timeoutMs) {
+  async probeHttps(url, timeoutMs, {fresh = false, address} = {}) {
     const started = Date.now();
     try {
       const parsed = new URL(url);
       if (!["http:", "https:"].includes(parsed.protocol)) throw new Error("Ожидается HTTP или HTTPS");
       const http = parsed.protocol === "http:";
       const hostname = parsed.hostname.replace(/^\[|\]$/g, "");
-      const staticAddress = this.getStaticHost?.(hostname) ?? null;
-      const dohAddress = staticAddress ?? await resolvePublicAddress(hostname, Math.min(2500, timeoutMs));
+      const staticAddress = address ?? (fresh ? null : this.getStaticHost?.(hostname)) ?? null;
+      // Trials must use the DNS visible to apps and a new connection through
+      // the active rule. A per-request DoH fallback could hide a DNS failure.
+      const dohAddress = staticAddress ?? (fresh ? null : await resolvePublicAddress(hostname, Math.min(2500, timeoutMs)));
       const requestTimeout = Math.max(500, timeoutMs - (Date.now() - started));
       const result = await new Promise((resolve, reject) => {
         const transport = http ? require("node:http") : import_node_https2.default;
@@ -333,6 +335,8 @@ var HealthCheck = class {
             path: `${parsed.pathname}${parsed.search}`,
             method: "GET",
             timeout: requestTimeout,
+            signal: AbortSignal.timeout(requestTimeout),
+            ...fresh ? {agent:false} : {},
             headers: { "user-agent": "Zaiq/0.1", accept: "*/*" },
             ...dohAddress !== null ? { lookup: createFixedLookup(dohAddress, 4) } : {}
           },
@@ -357,7 +361,7 @@ var HealthCheck = class {
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      const timeout = message.includes("\u0442\u0430\u0439\u043C\u0430\u0443\u0442") || message.includes("timeout");
+      const timeout = error?.name === "AbortError" || message.includes("\u0442\u0430\u0439\u043C\u0430\u0443\u0442") || message.includes("timeout");
       return {
         status: timeout ? "timeout" : "fail",
         latencyMs: null,

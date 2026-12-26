@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/RELEASE_NOTES_v3.1.5.md"><img src="https://img.shields.io/badge/version-3.1.5-a06be8?style=for-the-badge" alt="version" /></a>
+  <a href="docs/RELEASE_NOTES_v3.1.6.md"><img src="https://img.shields.io/badge/version-3.1.6-a06be8?style=for-the-badge" alt="version" /></a>
   <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-a06be8?style=for-the-badge&logo=windows11&logoColor=white" alt="Windows" />
   <a href="https://github.com/zaibat228/Zaiq"><img src="https://img.shields.io/badge/fork%20of-Zaiq-a06be8?style=for-the-badge" alt="fork of Zaiq" /></a>
   <a href="https://github.com/bol-van/zapret2"><img src="https://img.shields.io/badge/zapret2-v1.0.9-a06be8?style=for-the-badge" alt="zapret2" /></a>
@@ -15,7 +15,7 @@
 
 **PhantomZaiq** — форк приложения **Zaiq** для Windows 10/11 x64: авто-обход DPI-блокировок для сайтов и игр на движке **zapret2 v1.0.9** (winws2 + WinDivert), встроенный **Telegram-прокси** (TgWsProxy), управление обходом на роутере по SSH, современный интерфейс на React + TypeScript и подробная сетевая диагностика.
 
-[**Скачать последнюю версию**](https://github.com/JarzyUndead/PhantomZaiq/releases/latest) · [Что нового в 3.1.5](docs/RELEASE_NOTES_v3.1.5.md) · [Changelog](docs/CHANGELOG.md) · [Техническая документация](docs/TECHNICAL.md) · [Участие](CONTRIBUTING.md)
+[**Скачать последнюю версию**](https://github.com/JarzyUndead/PhantomZaiq/releases/latest) · [Что нового в 3.1.6](docs/RELEASE_NOTES_v3.1.6.md) · [Changelog](docs/CHANGELOG.md) · [Техническая документация](docs/TECHNICAL.md) · [Участие](CONTRIBUTING.md)
 
 > **Разработчик форка:** [JarzyUndead](https://github.com/JarzyUndead)
 > **Оригинальный проект:** Zaiq — автор [Andrey Morozov (andmz)](https://github.com/zaibat228) · [GitHub](https://github.com/zaibat228/Zaiq) · [Telegram-канал Zaiq](https://t.me/+Jg22yTt0EhwyMjli)
@@ -23,14 +23,23 @@
 
 ---
 
-## 🆕 Что нового в 3.1.5
+## 🆕 Что нового в 3.1.6
+
+- **Раздельный подбор правил в «Авто».** Встроенный «Авто-обход (сайты и игры)» комбинирует стратегии отдельных профилей для Discord, YouTube, Googlevideo и других сервисов. Перед сохранением проверяются проблемный адрес и контрольные сайты, а неудачная комбинация откатывается; выбранный профиль остаётся «Авто».
+- **Голос Discord и тест профилей.** Правила Discord Voice и медиасерверов применяются раньше общего QUIC. В результатах теста профилей видны отдельные показатели HTTPS для Discord и YouTube, а в **Система → Диагностика** — список HTTPS-правил «Авто».
+- **Память и скорость.** На странице «Сеть» показаны частная память процессов Electron, максимум по замерам и сумма рабочих наборов, доступен быстрый замер пика за 15 секунд. История проверок загружается буфером 256 КиБ, при остановленном движке файлы читаются реже.
+
+В 3.1.5 и новее приложение само сообщает о новой стабильной версии; проверить вручную можно в **Параметры → Обновления → Проверить на GitHub**.
+
+<details>
+<summary>Что было в 3.1.5</summary>
 
 - **Новый мастер установки** с выбором папки и ярлыков, проверкой свободного места и целостности файлов. При обновлении сохраняются профили, настройки и пользовательские списки.
 - **Уведомления о новых версиях** в окне приложения и в трее. Нажмите «Открыть релиз», чтобы перейти к загрузке. Управление проверкой — в разделе **Параметры → Обновления**.
 - **Оптимизация:** меньше расход памяти при большой истории проверок, быстрее открывается список профилей. Журнал обновляется группами и приостанавливает передачу строк скрытому окну.
 - **Исправления:** восстановление сетевых настроек после остановки, сохранение профилей и списков, проверка снимков и обновление Portable.
 
-При переходе с опубликованной 3.1.0 откройте **Параметры → Обновления → Проверить на GitHub** или [скачайте 3.1.5](https://github.com/JarzyUndead/PhantomZaiq/releases/tag/v3.1.5). Начиная с 3.1.5 приложение само сообщит о следующем стабильном выпуске.
+</details>
 
 <details>
 <summary>Что было в 3.1.0</summary>
@@ -59,7 +68,7 @@
 
 </details>
 
-Подробности — в [RELEASE_NOTES_v3.1.5.md](docs/RELEASE_NOTES_v3.1.5.md) и [CHANGELOG.md](docs/CHANGELOG.md).
+Подробности — в [RELEASE_NOTES_v3.1.6.md](docs/RELEASE_NOTES_v3.1.6.md), [RELEASE_NOTES_v3.1.5.md](docs/RELEASE_NOTES_v3.1.5.md) и [CHANGELOG.md](docs/CHANGELOG.md).
 
 ---
 
@@ -69,7 +78,7 @@
 
 - **Движок zapret2 v1.0.9** (`winws2` + WinDivert 2.2.2), 25 встроенных пресетов, включая «Авто-обход (сайты и игры)» (выбран по умолчанию).
 - **Авто-детектор блокировок (`--hostlist-auto`)**: движок сам определяет заблокированный домен и дописывает его в `list-auto.txt`, после чего применяет стратегию обхода.
-- **AutoBypass**: следит за авто-списком, проверяет доступность новых и выученных доменов, при необходимости перебирает до 8 профилей-кандидатов (включая `Stealth II`, `Nimbus`, `Cascade`, `Lab`), сохраняет рабочий профиль, возвращает исходный при неудаче. Есть пауза 10 минут на повторный подбор, лимит 12 подборов за сессию и откладывание перебора на 5 минут, если запущена игра или запись трансляции.
+- **AutoBypass** следит за авто-списком и проверяет доступность новых и выученных доменов. В 3.1.6 встроенный профиль «Авто» дополнительно учитывает полные проверки сервисов. За один подбор проверяются до трёх разных правил HTTPS. Пауза между подборами одного правила — 10 минут, общий лимит — шесть подборов в час. При обнаружении игры или программы для трансляции подбор откладывается на пять минут.
 - **Защита от ложного перебора**: проверка TCP:443 по всем IP домена (2,5 с) — при недоступном IP перебор стратегий не запускается, а в журнал пишется причина.
 - **Игровые профили**: `GameFilter TCP` / `GameFilter UDP` (известные процессы, `badsum` для UDP и `tcp_ts` для TCP) и пустой профиль `Anti-Cheat (без вмешательства)` для процессов популярных анти-читов (EAC, BattlEye, Vanguard, FACEIT, ESEA, PunkBuster, GameGuard, XignCode3, EA AntiCheat, Denuvo, Ricochet и др.).
 - **Пауза при AmneziaVPN и обрывах**: фоновые переключения профиля и авто-реакция приостанавливаются, пока активен адаптер AmneziaVPN (и минуту после отключения) или пока не отвечают оба контрольных сайта.
@@ -150,11 +159,11 @@
 
 ## 📥 Установка
 
-Уже пользуетесь PhantomZaiq? См. [как обновить установленную или Portable-версию с сохранением данных](docs/RELEASE_NOTES_v3.1.5.md#как-обновиться-с-310).
+Уже пользуетесь PhantomZaiq? См. [как обновить установленную или Portable-версию с сохранением данных](docs/RELEASE_NOTES_v3.1.6.md#как-обновиться-с-315).
 
 1. Скачайте последние файлы из [Releases](https://github.com/JarzyUndead/PhantomZaiq/releases/latest):
-   - [**`PhantomZaiq-Setup-3.1.5.exe`**](https://github.com/JarzyUndead/PhantomZaiq/releases/download/v3.1.5/PhantomZaiq-Setup-3.1.5.exe) — установщик (WPF и NSIS, ~114 МиБ);
-   - [**`PhantomZaiq-Portable-3.1.5.zip`**](https://github.com/JarzyUndead/PhantomZaiq/releases/download/v3.1.5/PhantomZaiq-Portable-3.1.5.zip) — Portable-версия (~147 МиБ);
+   - [**`PhantomZaiq-Setup-3.1.6.exe`**](https://github.com/JarzyUndead/PhantomZaiq/releases/download/v3.1.6/PhantomZaiq-Setup-3.1.6.exe) — установщик (WPF и NSIS, ~114 МиБ);
+   - [**`PhantomZaiq-Portable-3.1.6.zip`**](https://github.com/JarzyUndead/PhantomZaiq/releases/download/v3.1.6/PhantomZaiq-Portable-3.1.6.zip) — Portable-версия (~147 МиБ);
    - файлы **`.sha256`** — контрольные суммы для проверки.
 2. Запустите установщик, подтвердите UAC, примите лицензию и выберите папку (по умолчанию `C:\Program Files\PhantomZaiq`). Portable распакуйте в отдельную папку с правами записи.
 3. Запустите **PhantomZaiq** (приложение само запросит права администратора — они нужны сетевому движку и драйверу).
@@ -171,7 +180,7 @@
 
 1. Запустите **PhantomZaiq** от имени администратора. На главной выберите профиль **«Авто-обход (сайты и игры)»** и нажмите кнопку питания.
 2. Откройте нужный сайт. Первое обращение к неизвестному заблокированному домену может завершиться ошибкой — движок добавит домен в `Списки → Авто-список`, после чего обход применится. Обновите страницу.
-3. Если сайт не открывается через «Авто-обход», автоподбор сам переберёт профили при запуске движка. Найденный рабочий профиль сохраняется как активный. Ход виден в **Система → Диагностика → Журнал движка**.
+3. Если сайт не открывается через «Авто-обход», запустите проверку сервисов. В 3.1.5 автоподбор для выученных доменов может сменить активный профиль. В 3.1.6 встроенный «Авто» сохраняет правило для проблемного сервиса. Ход виден в **Система → Диагностика → Журнал**.
 4. Если в `Сеть → Обрывы связи и Instagram` проверка показывает **«IP недоступен»** при выключенном движке, значит DNS вернул недоступный IP. При запущенном движке **DNS-обход** (по умолчанию включён) сам подставляет рабочие IP из DoH и правила NRPT; если он отключён в **Система → Настройки** — включите его, используйте AmneziaVPN или смените DNS.
 5. **TikTok**: на главной нажмите **«Включить TikTok»** в карточке TikTok — приложение подберёт зарубежный сервер, поднимет локальный Xray и откроет TikTok в браузере; через прокси идёт только трафик TikTok. Кнопка «Выключить» вернёт системные настройки прокси.
 6. **Telegram**: в панели быстрых действий (кнопка внизу справа, левее уведомлений) убедитесь, что прокси включён, и нажмите кнопку подключения — Telegram откроет ссылку `tg://proxy`. Порт и автозапуск настраиваются в **Параметры → Telegram-прокси**.
@@ -255,7 +264,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1 -SourceInst
 | `node --test scripts/regression.test.js` | Регрессионные тесты обновлений, сетевых компонентов, журнала, истории и сохранения данных |
 | `npm --prefix ui test` | Сценарии Playwright с моделью IPC, включая уведомления, настройки и журнал |
 | `python scripts\check-release.py` | SHA-256 установщика и Portable, CRC ZIP, совпадение `app.asar`, `integrity.json` |
-| `python -B scripts\test_portable_update.py` | Обновление и откат Portable (3.1.0 → 3.1.5 → 3.1.0) |
+| `python -B scripts\test_portable_update.py` | Обновление и откат Portable (3.1.0 → 3.1.6 → 3.1.0) |
 
 ---
 
@@ -312,6 +321,8 @@ SECURITY.md           Политика безопасности
 <summary><b>English summary</b></summary>
 
 **PhantomZaiq** is a fork of **Zaiq** by [JarzyUndead](https://github.com/JarzyUndead), based on the original Zaiq by Andrey Morozov (andmz). It provides automatic DPI bypass for websites and games (zapret2 v1.0.9, 25 presets, 17 profiles in the auto-tune candidate order, per-domain auto-hostlist), a hidden WinDivert driver build (`NetFltr01`), a built-in Telegram MTProto-over-WebSocket proxy ([TgWsProxy](https://github.com/Flowseal/tg-ws-proxy) v1.12.0, MIT), a Telegram / X / Instagram domain preset, SSH-based router toggle with router auto-detection, a React + TypeScript UI with seven palettes, and detailed network diagnostics.
+
+**3.1.6 highlights:** Auto combines per-service HTTPS rules for Discord, YouTube and Googlevideo, verifies and rolls back changes, shows per-service HTTPS results in the profile test, and adds private Electron RAM figures with a 15-second peak sampler.
 
 **3.1.5 highlights:** a redesigned installer, notifications for stable releases, faster profile loading, lower memory use with large histories, and fixes for settings recovery and Portable upgrades. Downloads and installation remain manual.
 

@@ -8,19 +8,20 @@ export type Prefs = {
 export type Connection={active:boolean|null;paused:boolean;events:{at:number;active:boolean|null}[]};
 export type Comparison={at:number;results:{host:string;stage:"http"|"dns"|"tcp"|"timeout"|"tls"|"failed";code:number|null;ms:number|null;ip?:string}[]};
 type Counters={name:string;rx:number;tx:number;dropped:number};
-export type Sample = {
-  processes:{type:string;mb:number}[];
+export type MemorySample = {memory:number;privateMiB?:number;commitMiB?:number};
+export type Sample = MemorySample & {
+  processes:{type:string;mb:number;privateMiB?:number}[];
   adapters:(Counters&{up:number;down:number})[];
   lastSession?:{start:number;end:number;partial:boolean;adapters:Counters[]};
   mtu:string;
-  time:number; down:number; up:number; cpu:number; memory:number;
+  time:number; down:number; up:number; cpu:number;
   kind:string; connected:boolean; dropped:number; adapterCount:number;
 };
 export type Category = {name:string;passed:number;total:number;latencyMs?:number|null};
 export type Point = { at:string; engineRunning:boolean; passed:number; total:number; avgLatencyMs:number|null; categories:Category[] };
 export type Info = {isAdmin:boolean;engineReady:boolean;version:string;platform:string;isPackaged:boolean;engineDir:string;emergencyHotkey:string;portable:boolean};
 export type Period={days:number;count:number;total:number;passed:number;avgLatencyMs:number|null};
-export type EngineStatus={state:string;profileId?:string;profileName?:string;error?:string;startedAt?:string;uptimeMs?:number;driver:{filePresent:boolean;serviceState?:string};duplicatePids:number[]};
+export type EngineStatus={state:string;profileId?:string;profileName?:string;autoRules?:Record<string,string>;error?:string;startedAt?:string;uptimeMs?:number;driver:{filePresent:boolean;serviceState?:string};duplicatePids:number[]};
 export type SettingsData={presetId:string;minimizeToTray:boolean;closeToTray:boolean;autoStart:boolean;autoStartEngine:boolean;dnsBypass:boolean;disabledCategories:string[];healthTimeoutMs:number};
 export type ServiceTarget={key:string;category:string;kind:"https"|"ping";url?:string;host?:string};
 export type TikTokState={phase:"off"|"starting"|"connected"|"error";enabled:boolean;country:string|null;countryName:string|null;latencyMs:number|null;poolSize:number;checked:number;error:string|null;updatedAt:string};
@@ -36,7 +37,7 @@ export type ListData={info:ListInfo;text:string;userText:string};
 export type Profile={id:string;name:string;description:string;builtin:boolean;basePresetId:string;enabledProfiles:string[]};
 export type Preset={id:string;name:string;profiles:{name:string}[]};
 export type Snapshot={id:string;label:string;createdAt:string;files:unknown[];totalBytes:number};
-export type Score={profileId:string;profileName:string;passed:number;failed:number;score:number;durationMs:number;error?:string};
+export type Score={profileId:string;profileName:string;passed:number;failed:number;score:number;durationMs:number;error?:string;services?:Record<string,{passed:number;total:number}>};
 export type Progress=Score & {index:number;totalProfiles:number};
 export type Release={version:string;latest:string;update:boolean;url:string};
 export type Failure="network"|"timeout"|"dns"|"tls";
@@ -70,7 +71,7 @@ type API = {
   health:{check:(options:{timeoutMs:number})=>Promise<Report>;checkSite:(host:string,timeout:number)=>Promise<Check>};
   desktop:{
     get:()=>Promise<Prefs>;save:(patch:Partial<Prefs>)=>Promise<Prefs>;
-    sample:()=>Promise<Sample>;ping:()=>Promise<number>;mini:(enabled:boolean)=>Promise<void>;
+    sample:()=>Promise<Sample>;memory:()=>Promise<MemorySample>;ping:()=>Promise<number>;mini:(enabled:boolean)=>Promise<void>;
     dns:()=>Promise<{host:string;ms:number|null;ok:boolean}[]>;
     connection:()=>Promise<Connection>;onConnection:(fn:(state:Connection)=>void)=>Off;compare:()=>Promise<Comparison>;
     families:()=>Promise<FamilyCheck[]>;outages:()=>Promise<Watch>;clearOutages:()=>Promise<void>;onOutages:(fn:(watch:Watch)=>void)=>Off;

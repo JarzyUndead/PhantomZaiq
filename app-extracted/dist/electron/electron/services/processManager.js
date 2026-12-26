@@ -10,6 +10,7 @@ const node_path_1 = __importDefault(require("node:path"));
 const node_util_1 = require("node:util");
 const serviceRouting_1 = require("./serviceRouting");
 const { localPids } = require("./localProcesses");
+const { writeSiteLists } = require("./adaptiveRules");
 const execFileAsync = (0, node_util_1.promisify)(node_child_process_1.execFile);
 const LOG_LIMIT = 2000;
 const LOG_CHARS = 1024 * 1024;
@@ -94,6 +95,7 @@ class ProcessManager {
     startTask = null;
     stopTask = null;
     closing = false;
+    revision = 0;
     constructor(options) {
         this.projectRoot = options.projectRoot;
         this.engineDir = node_path_1.default.join(this.projectRoot, "runtime");
@@ -105,6 +107,7 @@ class ProcessManager {
         this.prepare = options.prepare ?? null;
         this.getSettings = options.getSettings ?? null;
         this.getDisabledCategories = options.getDisabledCategories ?? null;
+        this.getAutoRules = options.getAutoRules;
         this.onBeforeStart = options.onBeforeStart ?? null;
         this.onAfterStop = options.onAfterStop ?? null;
         this.stealthActive = false;
@@ -128,6 +131,10 @@ class ProcessManager {
         }
     }
     async runAfterStop() {
+        if (!this.child && this.clearSiteLists) {
+            this.clearSiteLists();
+            this.clearSiteLists = undefined;
+        }
         if (this.holdCleanup || !this.onAfterStop)
             return;
         try {
@@ -165,15 +172,16 @@ class ProcessManager {
         await this.refreshDriver();
         return this.snapshot();
     }
-    async start(profileId) {
+    async start(profileId, trial) {
         if (this.child && this.getSettings?.()?.gameMode)
             throw new Error("Перезапуск заблокирован режимом «Играю»");
         if (this.closing || this.startTask || this.stopTask || this.state === "starting" || this.state === "stopping") {
             throw new Error("Процесс находится в переходном состоянии, повторите попытку");
         }
+        this.revision++;
         this.startController = new AbortController();
         const {signal} = this.startController;
-        this.startTask = Promise.resolve().then(() => this.startNow(profileId, signal));
+        this.startTask = Promise.resolve().then(() => this.startNow(profileId, signal, trial));
         try {
             return await this.startTask;
         } catch (error) {
@@ -188,7 +196,16 @@ class ProcessManager {
             this.startController = null;
         }
     }
-    async startNow(profileId, signal) {
+    async startNow(profileId, signal, trial) {
+        // Validate a temporary combination before interrupting the working engine.
+        const plan = await this.profiles.resolve(profileId, profileId === "auto" ? {
+            disabled:this.getDisabledCategories?.() ?? [],
+            choices:trial?.choices ?? this.getAutoRules?.(), trial:trial?.scope
+        } : undefined);
+        const args = this.buildArgs(plan.args);
+        // Leave space for the executable, quotes, separators and trailing NUL.
+        if (process.platform === "win32" && args.reduce((n,a) => n + a.length + 3, this.executable.length + 24) > 32767)
+            throw Error("Слишком длинная команда для Windows. Выберите более короткий путь к приложению.");
         // Останавливаем предыдущий экземпляр, чтобы не было дублей.
         if (signal.aborted) return this.snapshot();
         if (this.child)
@@ -196,8 +213,6 @@ class ProcessManager {
         if (signal.aborted) return this.snapshot();
         this.lastError = null;
         this.setState("starting");
-        const plan = await this.profiles.resolve(profileId);
-        if (signal.aborted) return this.snapshot();
         const stealth = !!(this.getSettings?.()?.stealthDriver);
         const executablePath = node_path_1.default.join(this.binDir, stealth ? STEALTH_ENGINE : NORMAL_ENGINE);
         if (!(0, node_fs_1.existsSync)(executablePath)) {
@@ -233,12 +248,13 @@ class ProcessManager {
         for (const name of repairedLists) {
             this.appendLog("warn", "system", `Пользовательский список ${name} был пустым — добавлена заглушка`);
         }
-        const args = this.buildArgs(plan.args);
+        if (plan.siteHosts?.length) this.clearSiteLists = writeSiteLists(this.projectRoot, plan.siteHosts);
         const broken = findBrokenListFiles(args);
         if (broken.length > 0) {
             this.lastError = `Отсутствуют или пусты файлы списков: ${broken.join(", ")}. Восстановите папку runtime\\lists или переустановите PhantomZaiq.`;
             this.setState("error");
             this.appendLog("error", "system", this.lastError);
+            await this.runAfterStop();
             return this.snapshot();
         }
         if (signal.aborted) return this.snapshot();
@@ -249,6 +265,7 @@ class ProcessManager {
         this.presetName = plan.preset.name;
         this.profileId = plan.profile.id;
         this.profileName = plan.profile.name;
+        this.autoRules = plan.labels;
         this.lastError = null;
         const child = (0, node_child_process_1.spawn)(executablePath, args, {
             cwd: this.binDir,
@@ -313,6 +330,7 @@ class ProcessManager {
     }
     stop() {
         if (this.stopTask) return this.stopTask;
+        this.revision++;
         this.startController?.abort();
         this.stopTask = Promise.resolve(this.startTask)
             .catch(() => {})
@@ -493,6 +511,7 @@ class ProcessManager {
             presetName: this.presetName,
             profileId: this.profileId,
             profileName: this.profileName,
+            autoRules: this.state === "running" && this.autoRules ? {...this.autoRules} : undefined,
             startedAt: this.startedAt === null ? null : new Date(this.startedAt).toISOString(),
             uptimeMs: this.startedAt === null ? 0 : Math.max(0, Date.now() - this.startedAt),
             lastExitCode: this.lastExitCode,

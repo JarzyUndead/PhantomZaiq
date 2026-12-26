@@ -90,8 +90,22 @@ function sessionSummary(first,last){
     const adapters=last.adapters.map(row=>difference(row,first.adapters.find(a=>a.name===row.name))).filter(Boolean);
     return {start:first.time,end:last.time,adapters,partial:adapters.length!==first.adapters.length||adapters.length!==last.adapters.length};
 }
+function memorySample(privateBytes,metrics){
+    const resident=privateBytes?.split(",").map(Number) ?? [];
+    // A renderer can disappear between samples. Never mix private and total
+    // working sets, or display a partial value as the application's total.
+    const complete=metrics.length>0&&resident.length===metrics.length&&resident.every(n=>Number.isSafeInteger(n)&&n>0);
+    const total=key=>Math.round(metrics.reduce((sum,m)=>sum+m.memory[key],0)/1024);
+    return {
+        memory:total("workingSetSize"),
+        commitMiB:metrics.length>0&&metrics.every(m=>Number.isFinite(m.memory.privateBytes))?total("privateBytes"):undefined,
+        privateMiB:complete?Math.round(resident.reduce((sum,n)=>sum+n,0)/1048576):undefined,
+        processes:metrics.map((m,i)=>({type:m.type,mb:Math.round(m.memory.workingSetSize/1024),
+            privateMiB:complete?Math.round(resident[i]/1048576):undefined}))
+    };
+}
 function sample(raw,previous,metrics,now=Date.now()){
-    const [rx,tx,drop,count,kind,mtu,details]=raw.split("|");
+    const [rx,tx,drop,count,kind,mtu,details,privateBytes]=raw.split("|");
     const elapsed=previous?(now-previous.time)/1000:0;
     const adapters=details?details.split(";").map(item=>{
         const [encoded,r,s,d]=item.split(",");
@@ -106,8 +120,7 @@ function sample(raw,previous,metrics,now=Date.now()){
     return {time:now,rx:+rx,tx:+tx,adapters,down:details?total("down"):speed(+rx,previous?.rx),up:details?total("up"):speed(+tx,previous?.tx),
         dropped:+drop,adapterCount:+count,kind:kind||"Нет подключения",connected:+count>0,mtu:mtu||"",
         cpu:metrics.reduce((sum,m)=>sum+Math.max(0,m.cpu.percentCPUUsage),0),
-        memory:Math.round(metrics.reduce((sum,m)=>sum+m.memory.workingSetSize,0)/1024),
-        processes:metrics.map(m=>({type:m.type,mb:Math.round(m.memory.workingSetSize/1024)}))};
+        ...memorySample(privateBytes,metrics)};
 }
 
 async function verify(appPath,projectRoot) {
@@ -183,6 +196,8 @@ async function register(electron,services,show,refresh) {
         const sign=`${state.active}:${state.paused}`;
         if(sign!==lastSign){
             lastSign=sign;
+            if(services.vpnPaused&&!state.paused&&services.processManager.currentStatus().state==="running")
+                services.healthHistory.scheduleSoon();
             services.vpnPaused=state.paused;
             services.processManager.log("info",`AmneziaVPN: ${state.active===null?"нет данных":state.active?"адаптер активен":"адаптер не обнаружен"} · фоновые переключения: ${state.paused?"пауза":"без ограничений VPN"}`);
             for(const w of BrowserWindow.getAllWindows())w.webContents.send("desktop:connection",state);
@@ -239,9 +254,19 @@ async function register(electron,services,show,refresh) {
     });
     handle("sample",async()=>{
         await sessionTask;
-        const raw=await monitor.request("traffic");
-        previous=sample(raw,previous,app.getAppMetrics());
+        const metrics=app.getAppMetrics();
+        const raw=await monitor.request("traffic:"+metrics.map(m=>m.pid).join(","));
+        previous=sample(raw,previous,metrics);
         return {...previous,lastSession};
+    });
+    // A user-triggered short measurement does not enumerate network adapters
+    // or change the timestamps used to compute transfer rates.
+    handle("memory",async()=>{
+        if(automatic||services.store.get().gameMode)throw Error("Проверка отключена в режиме «Играю»");
+        const metrics=app.getAppMetrics();
+        const raw=await monitor.request("memory:"+metrics.map(m=>m.pid).join(","));
+        const {memory,privateMiB,commitMiB}=memorySample(raw,metrics);
+        return {memory,privateMiB,commitMiB};
     });
     handle("ping",async()=>{
         if(automatic||services.store.get().gameMode)throw Error("Проверка отключена в режиме «Играю»");
@@ -317,4 +342,4 @@ async function register(electron,services,show,refresh) {
     app.once("will-quit",()=>{try{require("node:fs").unlinkSync(marker)}catch{}});
     return {recovery,startInTray:prefs.startInTray&&!recovery&&loaded.state==="ok",init:()=>tick(true)};
 }
-module.exports={register,normalize,sample,verify,Monitor,sessionSummary};
+module.exports={register,normalize,sample,memorySample,verify,Monitor,sessionSummary};

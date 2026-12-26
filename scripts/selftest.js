@@ -704,10 +704,14 @@ assert(fs.readFileSync(autoPath, "utf8").includes("blocked.example"), "ensureUse
     const fakeDnsBypass = {
       getHostAddress: () => null,
       getDynamicDomains: () => [...dynamicAdded],
-      addDynamicDomains: async (hosts) => { for (const h of hosts) if (!dynamicAdded.includes(h)) dynamicAdded.push(h); return [...hosts]; },
-      isApplied: () => true,
-      refresh: async () => { refreshCount += 1; },
-      apply: async () => { refreshCount += 1; },
+      tryDynamicDomain: async (host, address, confirm, active) => {
+        if (!active() || address !== "198.51.100.20") return false;
+        refreshCount += 1;
+        dnsFixed = true;
+        if (!await confirm()) return false;
+        dynamicAdded.push(host);
+        return true;
+      },
     };
     const logsFast = [];
     const healthFast = { checkSite: async (host) => host === "dns.example" ? { status: dnsFixed ? "ok" : "timeout", error: dnsFixed ? null : "timeout" } : { status: state3.profileId === okProfile3 ? "ok" : "fail", error: state3.profileId === okProfile3 ? null : "timeout" } };
@@ -725,8 +729,7 @@ assert(fs.readFileSync(autoPath, "utf8").includes("blocked.example"), "ensureUse
     const waitIdle = async () => { for (let i = 0; i < 60; i += 1) { if (!bypassFast.getState().processing && bypassFast.getState().queued.length === 0) return; await new Promise((r) => setTimeout(r, 10)); } };
     await bypassFast.tick();
     // 12a. DNS-first: движок не перезапускается, домен уходит в динамический DNS-обход
-    const origAdd = fakeDnsBypass.addDynamicDomains;
-    fakeDnsBypass.addDynamicDomains = async (hosts) => { const added = await origAdd(hosts); dnsFixed = true; return added; };
+    healthFast.probeHttps = async (url, timeout, {address}) => ({status:address==="198.51.100.20"?"ok":"fail"});
     fs.appendFileSync(auto3, "dns.example\n", "utf8");
     await bypassFast.tick();
     await new Promise((r) => setTimeout(r, 120));

@@ -1,6 +1,6 @@
 import {useEffect,useState} from "react";
 import {ArrowDown,ArrowUp,Cpu,MemoryStick,Wifi} from "lucide-react";
-import {api,type Sample,type Period,type Connection} from "./api";
+import {api,type Sample,type MemorySample,type Period,type Connection} from "./api";
 import ConnectionCheck from "./ConnectionCheck";
 import Outages from "./Outages";
 import {useNotices} from "pz-legacy";
@@ -13,14 +13,72 @@ const rate=(value:number)=>value>=1?`${value.toFixed(2)} ${t("Мбит/с","Mbps
 const activity=(n:number)=>`${n.toFixed(1)}%`;
 const amount=(bytes:number)=>bytes<1048576?`${Math.round(bytes/1024)} ${t("КиБ","KiB")}`:`${(bytes/1048576).toFixed(2)} ${t("МиБ","MiB")}`;
 
+function MemoryPeak({paused}:{paused:boolean}){
+  const [running,setRunning]=useState(false);
+  const [peak,setPeak]=useState<(MemorySample&{count:number;elapsed:number})>();
+  const [error,setError]=useState("");
+  useEffect(()=>{
+    if(!running)return;
+    if(paused||document.hidden){setRunning(false);return}
+    const start=performance.now();
+    let timer:number|undefined,disposed=false;
+    const max:MemorySample&{count:number;elapsed:number}={memory:0,count:0,elapsed:0};
+    function stop(){
+      if(disposed)return;
+      disposed=true;
+      clearTimeout(timer);
+      if(max.count)setPeak({...max});
+      setRunning(false);
+    }
+    async function read(){
+      if(disposed)return;
+      if(document.hidden||performance.now()-start>=15000){stop();return}
+      const before=performance.now();
+      try{
+        const row=await api.desktop.memory();
+        if(disposed)return;
+        const elapsed=Math.floor((performance.now()-start)/1000);
+        const changed=!max.count||elapsed!==max.elapsed||row.memory>max.memory||
+          (row.privateMiB??0)>(max.privateMiB??0)||(row.commitMiB??0)>(max.commitMiB??0);
+        if(row.privateMiB!=null)max.privateMiB=Math.max(max.privateMiB??0,row.privateMiB);
+        if(row.commitMiB!=null)max.commitMiB=Math.max(max.commitMiB??0,row.commitMiB);
+        max.memory=Math.max(max.memory,row.memory);
+        max.count++;
+        max.elapsed=elapsed;
+        if(changed)setPeak({...max});
+        timer=window.setTimeout(read,Math.max(0,100-(performance.now()-before)));
+      }catch(e){if(!disposed){setError(String(e));stop()}}
+    }
+    const hide=()=>{if(document.hidden)stop()};
+    document.addEventListener("visibilitychange",hide);
+    void read();
+    return ()=>{disposed=true;clearTimeout(timer);document.removeEventListener("visibilitychange",hide)};
+  },[running,paused]);
+  const mib=(n?:number)=>n==null?"—":`${n} ${t("МиБ","MiB")}`;
+  return <div className="memory-peak">
+    <div className="pz-btn-row">
+      <button className="pz-btn" disabled={paused} onClick={()=>{
+        if(!running){setPeak(undefined);setError("")}
+        setRunning(!running);
+      }}>{running?t("Остановить замер","Stop sampling"):t("Измерить пик за 15 с","Measure peak for 15 s")}</button>
+      {running&&<span>{Math.max(0,15-(peak?.elapsed??0))} {t("с · Откройте Диспетчер задач рядом с этим окном.","s · Open Task Manager beside this window.")}</span>}
+    </div>
+    {peak&&<p>{t("Пики за быстрый замер","Sampled peaks")} ({peak.count}): {t("частная ОЗУ","private RAM")} {mib(peak.privateMiB)} · {t("с общими страницами","including shared pages")} {mib(peak.memory)} · {t("выделено","committed")} {mib(peak.commitMiB)}</p>}
+    <small>{t("Интервал около 100 мс. «Выделено» включает память, которую Windows может хранить вне ОЗУ.","About 100 ms between samples. Committed memory can include pages outside physical RAM.")}</small>
+    {error&&<p role="alert">{error}</p>}
+  </div>;
+}
+
 export default function Network({eco,paused,connection}:{eco:boolean;paused:boolean;connection?:Connection}) {
   const notices=useNotices();
   const [dns,setDns]=useState<Awaited<ReturnType<typeof api.desktop.dns>>>([]);
   const [checking,setChecking]=useState(false);
   const [data,setData]=useState<Sample[]>([]),[history,setHistory]=useState<Period[]>([]);
+  const [memoryOpen,setMemoryOpen]=useState(false);
   const [days,setDays]=useState(1),[error,setError]=useState(""),[change,setChange]=useState("");
   const [pings,setPings]=useState<(number|null)[]>([]),[pending,setPending]=useState(false);
   const last=data.at(-1);
+  const privateSamples=data.flatMap(row=>row.privateMiB==null?[]:[row.privateMiB]);
   const [adapter,setAdapter]=useState("");
   const selected=adapter?last?.adapters.find(row=>row.name===adapter):last;
   const session=last?.lastSession;
@@ -100,12 +158,16 @@ export default function Network({eco,paused,connection}:{eco:boolean;paused:bool
         <div><span><ArrowDown/>{t("Получено","Download")}</span><strong>{selected?rate(selected.down):"—"}</strong></div>
         <div><span><ArrowUp/>{t("Отправлено","Upload")}</span><strong>{selected?rate(selected.up):"—"}</strong></div>
         <div><span><Cpu/>{t("CPU приложения","App CPU")}</span><strong>{last?activity(last.cpu):"—"}</strong></div>
-        <div><span><MemoryStick/>{t("Память","Memory")}</span><strong>{last?`${last.memory} ${t("МиБ","MiB")}`:"—"}</strong></div>
+        <div><span><MemoryStick/>{last?.privateMiB!=null?t("Частная память","Private RAM"):t("Рабочий набор","Working set")}</span><strong>{last?`${last.privateMiB??last.memory} ${t("МиБ","MiB")}`:"—"}</strong></div>
       </div>
-      {last&&last.processes.length>0&&<details className="memory-details">
+      {last&&last.processes.length>0&&<details className="memory-details" onToggle={e=>setMemoryOpen(e.currentTarget.open)}>
         <summary>{t("Память по процессам Electron","Electron memory by process")}</summary>
-        {last.processes.map((item,i)=><p key={i}>{({Browser:t("Основной процесс","Main process"),GPU:t("Графика","Graphics"),Utility:t("Служебный процесс","Utility"),Tab:t("Интерфейс","Renderer")} as Record<string,string>)[item.type]??item.type} · {item.mb} {t("МиБ","MiB")}</p>)}
-        <small>{t("Сумма рабочих наборов включает общие страницы памяти. Внешние службы учитываются отдельно Windows.","Working sets include shared pages. Windows reports external services separately.")}</small>
+        {last.processes.map((item,i)=><p key={i}>{({Browser:t("Основной процесс","Main process"),GPU:t("Графика","Graphics"),Utility:t("Служебный процесс","Utility"),Tab:t("Интерфейс","Renderer")} as Record<string,string>)[item.type]??item.type} · {item.privateMiB??item.mb} {t("МиБ","MiB")}</p>)}
+        {last.privateMiB!=null?<><p>{t("С общими страницами","Including shared pages")}: {last.memory} {t("МиБ","MiB")}</p>
+          <p>{t("Максимум частной памяти по замерам","Highest sampled private RAM")}: {Math.max(...privateSamples)} {t("МиБ","MiB")} · {t("замеров","samples")}: {privateSamples.length}</p></>:
+          <p>{t("Windows не передала размер частной памяти.","Private working sets are unavailable.")}</p>}
+        <small>{t("В сумме рабочих наборов общие страницы могут учитываться несколько раз. Сетевой движок в эти цифры не входит.","Summed working sets may count shared pages more than once. These figures exclude the network engine.")}</small>
+        <MemoryPeak paused={paused||!memoryOpen}/>
       </details>}
       <svg className="traffic" viewBox="0 0 600 150" preserveAspectRatio="none" role="img" aria-label="Трафик активных сетевых адаптеров">
         <defs><linearGradient id="area" x2="0" y2="1"><stop stopColor="var(--accent2)" stopOpacity=".4"/><stop offset="1" stopColor="var(--accent2)" stopOpacity=".01"/></linearGradient></defs>

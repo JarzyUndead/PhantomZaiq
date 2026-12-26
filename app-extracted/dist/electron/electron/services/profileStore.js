@@ -9,6 +9,8 @@ const node_path_1 = __importDefault(require("node:path"));
 const config_1 = require("../config");
 const legacyIds_1 = require("../legacyIds");
 const { WriteQueue } = require("./writeQueue");
+const { composeAuto, httpsActions } = require("./adaptiveRules");
+const { loadServiceDomainMap } = require("./serviceRouting");
 /**
  * Профили Zaiq: встроенные (по одному на каждый пресет из config/presets.json) и
  * пользовательские копии с отредактированным набором стратегий.
@@ -67,11 +69,23 @@ class ProfileStore {
     async has(id) {
         return (await this.list()).some((profile) => profile.id === id);
     }
-    async resolve(id) {
+    ruleSignatures(scope) {
+        const {presets} = config_1.loadPresets(this.projectRoot);
+        return new Map(presets.map(preset => [preset.id, httpsActions(preset,scope).join("\n")]));
+    }
+    async resolve(id, options = {}) {
         const presets = (0, config_1.loadPresets)(this.projectRoot);
         const builtinPreset = presets.presets.find((preset) => preset.id === id);
         if (builtinPreset) {
             const profile = this.builtinProfile(builtinPreset);
+            if (id === "auto") {
+                const {preset, used, labels, siteHosts} = composeAuto(presets.presets, {
+                    domains:loadServiceDomainMap(this.projectRoot), ...options
+                });
+                if (options.trial && used.get(options.trial) !== options.choices?.get(options.trial))
+                    throw Error("Нет совместимого правила для выбранного сервиса");
+                return {profile, preset, labels, siteHosts, args:this.buildArgs(preset, preset.profiles.map(row => row.name))};
+            }
             return {
                 profile,
                 preset: builtinPreset,

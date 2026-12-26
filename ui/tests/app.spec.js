@@ -9,7 +9,7 @@ test.beforeEach(async({page})=>{
   await page.addInitScript(version=>{
     localStorage.setItem("zaiq.onboarding.done.v1","1");
     const categories=["YouTube","Discord","Telegram","Steam","Другие"].map(name=>({name,total:4,passed:4}));
-    const status={state:"running",driver:{filePresent:true},duplicatePids:[],profileName:"Автоматический",startedAt:new Date(Date.now()-7432000).toISOString()};
+    const status={state:"running",driver:{filePresent:true},duplicatePids:[],profileName:"Автоматический",autoRules:{discord:"Stealth III",googlevideo:"Vector"},startedAt:new Date(Date.now()-7432000).toISOString()};
     const settings={presetId:"1",closeToTray:true,autoStart:false,autoStartEngine:false,minimizeToTray:false,stealthDriver:false,dnsBypass:true,disabledCategories:[],healthTimeoutMs:4000};
     const reaction={settings:{enabled:false,action:"notify",intervalMs:60000,cooldownMs:300000,failureThreshold:3},running:false,consecutiveFailures:0};
     const profiles=[{name:"Автоматический",builtin:true,id:"1",basePresetId:"1",enabledProfiles:["Base"],description:"Основной профиль"}];
@@ -35,15 +35,19 @@ test.beforeEach(async({page})=>{
         if(key==="disable")return off;
         if(key==="enable"||key==="open")return {phase:"connected",enabled:true,country:"DE",countryName:"Германия",latencyMs:120,poolSize:2,checked:12,error:null,updatedAt:new Date().toISOString()};
       }
-      if(group==="profiles"&&key==="lastTest")return null;
+      if(group==="profiles"&&key==="lastTest")return window.__scores??null;
       if(group==="desktop"){
+        if(key==="memory"){
+          window.__measurements=(window.__measurements??0)+1;
+          return {memory:420,privateMiB:window.__measurements===2?164:118,commitMiB:660};
+        }
         if(key==="outages")return {mode:"off",last:null,current:null,history:[]};
         if(key==="families")return [4,6].map(family=>({family,host:"example.com",stage:family===4?"http":"timeout",code:200,ms:100}));
         if(key==="connection")return {active:true,paused:prefs.vpnPause,events:[{at:Date.now(),active:true}]};
         if(key==="compare")return window.__compare?window.__compare():{at:Date.now(),results:["www.instagram.com","example.com","www.microsoft.com"].map((host,i)=>({host,stage:i?"http":"timeout",code:i?200:null,ms:i?120:null}))};
         if(key==="sample"){
           const adapters=[{name:"Wi-Fi",rx:1048576,tx:2048,dropped:2,down:2+Math.sin(++sample),up:.5},{name:"AmneziaVPN",rx:4096,tx:0,dropped:0,down:1.25,up:.1}];
-          return {time:Date.now(),down:adapters[0].down+1.25,up:.6,cpu:.3,memory:103,processes:[{type:"GPU",mb:51},{type:"Tab",mb:52}],kind:"Wi-Fi",connected:true,adapterCount:2,adapters,lastSession:{start:Date.now()-120000,end:Date.now(),partial:false,adapters}};
+          return {time:Date.now(),down:adapters[0].down+1.25,up:.6,cpu:.3,memory:103,processes:[{type:"GPU",mb:51},{type:"Tab",mb:52}],...window.__ram,kind:"Wi-Fi",connected:true,adapterCount:2,adapters,lastSession:{start:Date.now()-120000,end:Date.now(),partial:false,adapters}};
         }
         if(key==="ping")return [20,24,-1,50,52][ping++%5];
         if(key==="verify")return [];
@@ -237,6 +241,48 @@ test("tray and software rendering opt-in, memory detail",async({page})=>{
   await page.keyboard.press("Control+5");
   await page.locator(".memory-details summary").click();
   await expect(page.getByText("Графика · 51 МиБ")).toBeVisible();
+  await expect(page.getByText("Windows не передала размер частной памяти.")).toBeVisible();
+});
+test("private working sets are distinct from shared pages and Auto rules are visible",async({page})=>{
+  await page.evaluate(()=>window.__ram={privateMiB:62,processes:[{type:"GPU",mb:51,privateMiB:26},{type:"Tab",mb:52,privateMiB:36}]});
+  await page.getByRole("navigation").getByRole("button",{name:"Сеть",exact:true}).click();
+  await expect(page.locator(".numbers")).toContainText("62 МиБ");
+  await page.locator(".memory-details summary").click();
+  await expect(page.getByText("Графика · 26 МиБ")).toBeVisible();
+  await expect(page.getByText("С общими страницами: 103 МиБ")).toBeVisible();
+  await expect(page.getByText(/Максимум частной памяти по замерам: 62 МиБ/)).toBeVisible();
+  await page.keyboard.press("Control+4");
+  await page.getByText("Правила HTTPS в «Авто»").click();
+  await expect(page.getByText("Stealth III")).toBeVisible();
+  await expect(page.getByText("Googlevideo (YouTube)")).toBeVisible();
+});
+test("comparison displays measured service scores alongside older reports",async({page})=>{
+  await page.evaluate(()=>window.__scores={results:[
+    {profileId:"1",profileName:"Auto",score:90,passed:9,failed:1,durationMs:1000,services:{discord:{passed:3,total:4},youtube:{passed:4,total:4}}},
+    {profileId:"2",profileName:"Legacy",score:80,passed:8,failed:2,durationMs:1200}
+  ]});
+  await page.getByRole("navigation").getByRole("button",{name:"Профили",exact:true}).click();
+  await expect(page.getByText("Discord 3/4")).toBeVisible();
+  await expect(page.getByText("YouTube 4/4")).toBeVisible();
+  await expect(page.getByText("Legacy · 80%")).toBeVisible();
+});
+test("short memory capture keeps a transient peak and stops when the details close",async({page})=>{
+  await page.getByRole("navigation").getByRole("button",{name:"Сеть",exact:true}).click();
+  const details=page.locator(".memory-details");
+  await details.locator("summary").click();
+  expect(await page.evaluate(()=>window.__measurements)).toBeUndefined();
+  await details.getByText("Измерить пик за 15 с").click();
+  await expect(details).toContainText("частная ОЗУ 164 МиБ");
+  await expect(details).toContainText("выделено 660 МиБ");
+  await expect.poll(()=>page.evaluate(()=>window.__measurements)).toBeGreaterThan(2);
+  await details.locator("summary").click();
+  await expect(details.getByText("Остановить замер")).toHaveCount(0);
+  const count=await page.evaluate(()=>window.__measurements);
+  await details.locator("summary").click();
+  await expect(details).toContainText("частная ОЗУ 164 МиБ");
+  await page.getByRole("navigation").getByRole("button",{name:"Главная",exact:true}).click();
+  await expect(page.locator(".power-button")).toBeVisible();
+  expect(await page.evaluate(()=>window.__measurements)).toEqual(count);
 });
 test("restore is a draft and checksum results never launch files",async({page})=>{
   await page.locator("aside nav").getByText("Параметры").click();

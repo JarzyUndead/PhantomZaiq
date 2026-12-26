@@ -39,6 +39,17 @@ var MAX_REPORTS = 20;
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+function copyScores(input) {
+  if (!isRecord(input)) return {};
+  const services = Object.create(null);
+  for (const [name, row] of Object.entries(input).slice(0, 64)) {
+    if (!/^[a-z0-9-]{1,48}$/.test(name) || !isRecord(row)) continue;
+    const {passed, total} = row;
+    if (Number.isInteger(total) && total > 0 && total <= 1024 &&
+        Number.isInteger(passed) && passed >= 0 && passed <= total) services[name] = {passed, total};
+  }
+  return {services};
+}
 function parseResult(value) {
   if (!isRecord(value)) return null;
   const {
@@ -62,6 +73,7 @@ function parseResult(value) {
     total,
     durationMs,
     score,
+    ...copyScores(value.services),
     error: typeof error === "string" ? error : null
   };
 }
@@ -84,7 +96,7 @@ function cloneReport(report) {
     startedAt: report.startedAt,
     finishedAt: report.finishedAt,
     cancelled: report.cancelled,
-    results: report.results.map((result) => ({ ...result }))
+    results: report.results.map((result) => ({ ...result, ...copyScores(result.services) }))
   };
 }
 var StrategyTestStore = class {
