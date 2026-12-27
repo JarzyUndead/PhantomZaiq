@@ -37,7 +37,41 @@ async function time(task, times=1) {
     return Math.round((performance.now()-start)*100)/100;
 }
 
+// Exercise the actual HTTP client without contacting any external service.
+async function compareHttp(reference) {
+    const root = path.resolve(__dirname, "..");
+    const candidates = (reference ? [path.resolve(reference), root] : [root]).map(dir => {
+        const app = path.join(dir, "app-extracted");
+        const {HealthCheck} = require(path.join(app, "dist/electron/electron/services/healthCheck"));
+        return {version:require(path.join(app, "package.json")).version, health:new HealthCheck(), ms:[]};
+    });
+    let requests = 0;
+    const server = require("node:http").createServer((req, res) => {
+        requests++;
+        setTimeout(() => { res.writeHead(req.url === "/4" ? 403 : 204); res.end(); }, 100);
+    });
+    await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+    try {
+        const targets = require(path.join(config, "targets.json")).targets.filter(row => row.kind === "https")
+            .map((row, i) => ({...row, url:`http://127.0.0.1:${server.address().port}/${i}`}));
+        for (let i=0; i<3; i++) {
+            for (const candidate of i%2 ? [...candidates].reverse() : candidates) {
+                const report = await candidate.health.check({targets}, {fresh:true});
+                assert.equal(report.passed, targets.length);
+                assert.equal(report.results[4].httpStatus, 403);
+                assert.deepEqual(report.results.map(r=>r.key), targets.map(t=>t.key));
+                candidate.ms.push(report.durationMs);
+            }
+        }
+        assert.equal(requests, 3 * targets.length * candidates.length);
+        console.log(JSON.stringify({requests, runs:candidates.map(({version,ms}) => ({
+            version, ms, median:[...ms].sort((a,b)=>a-b)[1]
+        }))}));
+    } finally { server.close(); }
+}
+
 async function run() {
+    if (process.argv[2] === "--http") return compareHttp(process.argv[3]);
     const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pz-perf-"));
     try {
         fs.mkdirSync(path.join(projectRoot, "core"));

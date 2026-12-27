@@ -13,7 +13,7 @@ const node_net_1 = require("node:net");
 const node_util_1 = require("node:util");
 const execFileAsync = (0, node_util_1.promisify)(node_child_process_1.execFile);
 const { WriteQueue } = require("./writeQueue");
-const { localPids } = require("./localProcesses");
+const { findLocalProcesses } = require("./localProcesses");
 const APP_NAME = "TgWsProxy";
 const PROCESS_NAME = "TgWsProxy.exe";
 const DEFAULT_PORT = 1443;
@@ -154,12 +154,14 @@ class TgWsProxyManager {
     }
     async findPids() {
         if (this.child?.pid && this.child.exitCode === null) return [this.child.pid];
-        return localPids(this.exePath);
+        return findLocalProcesses(this.dirPath, [PROCESS_NAME], this.deps.imagesAbsent);
     }
     async getStatus() {
         await this.load();
-        const pids = await this.findPids();
-        const portOpen = await isPortOpen("127.0.0.1", this.settings.port, 400);
+        const {port} = this.settings;
+        const child = this.child;
+        const [pids, portOpen] = await Promise.all([this.findPids(), isPortOpen("127.0.0.1", port, 400)]);
+        if (port !== this.settings.port || child !== this.child) return this.getStatus();
         const running = pids.length > 0;
         let state;
         if (running)
@@ -219,7 +221,7 @@ class TgWsProxyManager {
             this.deps.onLog("error", this.lastError);
             return await this.emitStatus();
         }
-        let pids = await this.findPids();
+        const pids = await this.findPids();
         if (pids.length > 0) {
             // Уже запущен (например, после перезапуска PhantomZaiq) — просто используем его.
             if (!this.settings.enabled) {
@@ -269,7 +271,7 @@ class TgWsProxyManager {
         });
         // Ждём, пока порт начнёт слушаться (обычно 1-3 секунды).
         for (let i = 0; i < 20; i += 1) {
-            await sleep(250);
+            await sleep(i === 0 ? 75 : i === 1 ? 150 : 250);
             if (this.child !== child || this.closing) break;
             if (await isPortOpen("127.0.0.1", this.settings.port, 250))
                 break;
@@ -317,9 +319,7 @@ class TgWsProxyManager {
         if (this.spawnedByUs) return this.stop({persist: false});
     }
     async toggle(desired) {
-        await this.load();
-        const status = await this.getStatus();
-        const target = typeof desired === "boolean" ? desired : !status.running;
+        const target = typeof desired === "boolean" ? desired : !(await this.getStatus()).running;
         return target ? await this.start() : await this.stop();
     }
     async getPublicSettings() {

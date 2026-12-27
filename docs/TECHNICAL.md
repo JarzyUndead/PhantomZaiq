@@ -2,6 +2,14 @@
 
 Документ описывает архитектуру PhantomZaiq для Windows 10/11 x64.
 
+## Изменения 3.1.7
+
+- `bootstrap` загружает историю и удаляет оставшиеся после аварии записи DNS параллельно с созданием интерфейса. Запуск движка и проверка сервисов дожидаются завершения этих операций. `process.status()` сразу возвращает состояние процесса и сведения о файлах; `process.status(true)` в диагностике ждёт параллельного опроса двух служб. При смене состояния старые ответы отбрасываются.
+- Для движка и Telegram-прокси `PzMonitor.exe` проверяет имена процессов. Только ответ `0` позволяет пропустить поиск по пути. При совпадении, ошибке, занятости или ожидании дольше 120 мс `findLocalProcesses` вызывает `localPids` для каждого файла. Управление процессами по одному имени исключено.
+- `DnsBypass` запускает установку правил NRPT и запросы DoH одновременно. Приоритет ответов — AdGuard, Cloudflare, Google. После выбора доступных адресов резервные запросы прерываются. Домены одного обновления с одинаковым IP могут использовать один TCP-запрос. Кэши приложения, диагностики и автоподбора разделены. При прямой смене профиля действующие правила с прежним набором суффиксов и серверов сохраняются. Явная остановка и ошибка запуска вызывают очистку. После ошибки очистки NRPT следующая остановка повторяет попытку.
+- `HealthCheck` использует 16 параллельных задач по умолчанию, максимум 32. В тайм-аут HTTP(S) входит разрешение имени. `fresh:true` при оценке правил открывает новое соединение через системный DNS, кроме явной проверки конкретного IP. Событие `health:progress` содержит количество готовых адресов и только полностью проверенные категории. Обновления группируются с интервалом 80 мс. Порядок адресов в отчёте совпадает с конфигурацией.
+- `HealthHistory.checkFull` объединяет одновременные запросы с одинаковым состоянием, тайм-аутом и параллелизмом. После завершения следующий вызов запускает новую проверку. Смена состояния движка, переход на паузу, очистка истории и изменение сети или профиля прерывают замер. При отмене IPC возвращает `null`; в истории нет частичных результатов. Отдельные пробы и тесты стратегий выполняются независимо. Первая фоновая проверка запускается через 1,5 с при отсутствии паузы.
+
 ## Изменения 3.1.6
 
 `adaptiveRules.js` формирует план для встроенного `auto` в `ProfileStore.resolve()`. Сначала идут исключения отключённых сервисов и отдельные правила Discord Voice и Media, затем HTTPS для Googlevideo, Discord, YouTube и сохранённых сервисов. Из совместимых пресетов заимствуются только операции для полезной нагрузки. Общие фильтры, файлы и параметры драйвера остаются у исходного профиля. Выученные домены без категории передаются через отдельные `list-pz-site-N-active.txt`. При остановке движка приложение удаляет созданные им файлы с неизменённым содержимым.
@@ -166,7 +174,7 @@ PhantomZaiq состоит из четырёх основных частей:
 
 ## Сборка, тесты и релиз
 
-Требования: Windows x64, Node.js 24+, npm, Python 3.12+ (Pillow), NSIS 3 (в выпусках 3.1.5 и 3.1.6 использована версия 3.13), .NET Framework 4.8 (`csc.exe`, WPF), папка готовой Electron-среды (установленный PhantomZaiq) для упаковки установщика.
+Требования: Windows x64, Node.js 24+, npm, Python 3.12+ (Pillow), NSIS 3 (в выпусках 3.1.5–3.1.7 использована версия 3.13), .NET Framework 4.8 (`csc.exe`, WPF), папка готовой Electron-среды для упаковки установщика.
 
 ```powershell
 # зависимости
@@ -185,6 +193,12 @@ node --expose-gc scripts/benchmark.cjs
 # Для отдельной копии Electron, после сборки с -NoDeploy
 electron.exe scripts/smoke-window.cjs --tray-start --benchmark --history
 electron.exe scripts/smoke-window.cjs --tray-start --logs --idle --updates --game
+electron.exe scripts/smoke-window.cjs --speed --mock-dns --check-merge
+
+# Доверенная эталонная папка: исходники 3.1.6 с app-extracted, resources и build/app.asar.
+# В resources/assets должен быть PzMonitor.exe из соответствующей сборки.
+node scripts/benchmark.cjs --http "<папка эталона>"
+python -B scripts/compare-startup.py "<путь к electron.exe>" "<папка эталона>" --runs 3
 
 # -Release: плюс Playwright и build-installer.ps1 (WPF с вложенным NSIS + Portable ZIP + .sha256)
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Release -InstalledDir "<Electron-среда>"
@@ -198,7 +212,8 @@ python -B scripts\test_portable_update.py
 - `build-installer.ps1` параметры: `-SourceInstallDir`, `-Makensis`, `-CertificateThumbprint` (подпись через `Set-AuthenticodeSignature`, без сертификата пропускается). Сначала скрипт собирает пакет NSIS и встраивает его в мастер WPF. Затем добавляет `portable.flag`, исходные настройки и списки из репозитория и создаёт Portable-архив.
 - `ui/version.mjs` обновляет версию ресурсов `PhantomZaiq.exe` через `rcedit`; версия берётся из `app-extracted/package.json` и должна совпадать с `ui/package.json`.
 - **CI** (`.github/workflows/windows.yml`): на `push`/`pull_request` — `windows-latest`, Node 24, `npm install --omit=dev` в `app-extracted`, `scripts/build.ps1 -NoDeploy`, установка Chromium и `npm test` в `ui`, выгрузка `build/app.asar` и `PzMonitor.exe`. Ручной запуск (`workflow_dispatch`, `installer=true`) — job `installer` на self-hosted runner `phantomzaiq-build` с окружением `windows-release` и переменной `PZ_RUNTIME`.
-- **Тесты**: `scripts/selftest.js` и `scripts/workspace-test.js` (конфигурация, сетевые компоненты, настройки, снимки, DPAPI), `scripts/regression.test.js` (регрессионные проверки), `ui/tests/app.spec.js` (Playwright с тестовым API), `test_portable_update.py` (включая 3.1.0 → 3.1.6 → 3.1.0), `check-release.py`.
+- **Тесты**: `scripts/selftest.js` и `scripts/workspace-test.js` (конфигурация, сетевые компоненты, настройки, снимки, DPAPI), `scripts/regression.test.js` (регрессионные проверки), `ui/tests/app.spec.js` (Playwright с тестовым API), `test_portable_update.py` (обновление с 3.1.0 и 3.1.6 и возврат к каждой из них), `check-release.py`.
+- **Сравнение скорости**: `compare-startup.py` меняет порядок версий в каждом следующем прогоне. Проверяются старт в трей, Vector с отключённым DNS-обходом и «Авто» с имитацией DNS. Запрос текущих правил Windows выполняется только для чтения. Файл hosts временный, запуск движка, изменение правил и ответы 63 адресов имитируются. `benchmark.cjs --http` отдельно проверяет сетевой клиент через локальный HTTP-сервер с задержкой 100 мс.
 - **Артефакты релиза**: `dist/PhantomZaiq-Setup-<version>.exe`, `PhantomZaiq-Portable-<version>.zip` и `.sha256` для каждого. Каталоги `dist/`, `build/`, `backup-original/`, `installer/stage/`, `node_modules/`, `ui/test-results/`, `app-extracted/dist/renderer/v2/`, `integrity.json`, `resources/assets/PzMonitor.exe` и пользовательские данные исключены из git (`.gitignore`).
 
 ## Безопасность и ограничения

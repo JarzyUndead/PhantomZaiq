@@ -97,9 +97,15 @@ class PortableTests(unittest.TestCase):
         self.assertEqual(self.exe.read_bytes(), b"new")
 
     def test_local_releases(self):
+        self.roundtrip_from("3.1.0")
+
+    def test_from_316(self):
+        self.roundtrip_from("3.1.6")
+
+    def roundtrip_from(self, previous):
         dist = Path(__file__).resolve().parents[1] / "dist"
         version = json.loads((dist.parent / "app-extracted/package.json").read_text(encoding="utf-8"))["version"]
-        before, after = [dist / f"PhantomZaiq-Portable-{v}.zip" for v in ("3.1.0", version)]
+        before, after = [dist / f"PhantomZaiq-Portable-{v}.zip" for v in (previous, version)]
         if not (before.exists() and after.exists()):
             self.skipTest("Requires both local Portable archives")
         def checksum(file):
@@ -108,7 +114,8 @@ class PortableTests(unittest.TestCase):
         unpack(before, checksum(before), app)
         asar = app / "resources/app.asar"
         original = digest(asar)
-        files = ["core/profiles.json", "core/settings.json.last-good", "core/router.json", "core/auto-bypass.json",
+        files = ["core/profiles.json", "core/settings.json", "core/settings.json.last-good", "core/history.json",
+                 "core/router.json", "core/auto-bypass.json",
                  "core/dns-bypass-dynamic.json", "core/tiktok.json", "core/strategy-tests.json",
                  "runtime/lists/list-main-user.txt", "runtime/lists/list-auto.txt",
                  "portable-data/desktop-v2.json", "portable-data/desktop-v2.json.bak",
@@ -125,6 +132,8 @@ class PortableTests(unittest.TestCase):
             self.assertEqual((app / "resources" / name).read_text(encoding="utf-8"), "test data")
         rollback(app, saved)
         self.assertEqual(digest(asar), original)
+        for name in files:
+            self.assertEqual((app / "resources" / name).read_text(encoding="utf-8"), "test data")
 
 
 if __name__ == "__main__":

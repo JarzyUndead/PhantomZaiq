@@ -22,3 +22,14 @@ async function localPids(executable, execute = run) {
     }
 }
 exports.localPids = localPids;
+
+// Only skip the path lookup on a definite negative. Names alone are never
+// enough to adopt or stop another Portable installation's process.
+async function findLocalProcesses(dir, images, imagesAbsent, lookup = localPids) {
+    try {
+        if (imagesAbsent && await imagesAbsent(images) === true) return [];
+    } catch { /* Missing, busy or unverified monitor. */ }
+    const matches = await Promise.all(images.map(image => lookup(path.join(dir, image))));
+    return [...new Set(matches.flat())];
+}
+exports.findLocalProcesses = findLocalProcesses;

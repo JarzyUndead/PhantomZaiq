@@ -127,6 +127,15 @@ function filterHostlistText(text, roots) {
   const source = text.replace(/^\uFEFF/, "");
   if (roots.length === 0) return source.endsWith("\n") ? source : `${source}
 `;
+  const suffixes = new Set(roots.map(normalizeDomain).filter(Boolean));
+  function excluded(host) {
+    for (;;) {
+      if (suffixes.has(host)) return true;
+      const dot = host.indexOf(".");
+      if (dot === -1) return false;
+      host = host.slice(dot+1);
+    }
+  }
   const lines = source.split(/\r?\n/);
   const kept = [];
   let hosts = 0;
@@ -138,7 +147,7 @@ function filterHostlistText(text, roots) {
       continue;
     }
     const host = normalizeDomain(line);
-    if (host !== null && matchesAnyRoot(host, roots)) continue;
+    if (host !== null && excluded(host)) continue;
     kept.push(line);
     if (host !== null) hosts += 1;
   }
@@ -196,6 +205,11 @@ function countHosts(text) {
   return text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0 && !line.startsWith("#") && line !== HOSTLIST_PLACEHOLDER).length;
 }
 function writeActiveFile(filePath, content) {
+  try {
+    if ((0, import_node_fs.readFileSync)(filePath, "utf8") === content) return;
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
   const tempPath = `${filePath}.tmp`;
   (0, import_node_fs.writeFileSync)(tempPath, content, "utf8");
   try {

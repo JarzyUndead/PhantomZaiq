@@ -1097,6 +1097,369 @@ test("process selection requires a matching executable path in the current copy"
   }), []);
 });
 
+test("the fast process check only accepts an explicit absence and falls back when busy", async () => {
+  const {Monitor}=service("desktop");
+  const monitor=new Monitor("unused");
+  let command, answer="0";
+  monitor.request=async value=>{command=value;return answer};
+  const images=["zaiq-engine.exe","zaiq-engine-stealth.exe"];
+  assert.equal(await monitor.imagesAbsent(images),true);
+  assert.equal(command,"games:zaiq-engine,zaiq-engine-stealth");
+  for(const other of ["1","",null,"error","0,0"]){
+    answer=other;
+    assert.equal(await monitor.imagesAbsent(images),false);
+  }
+  monitor.request=()=>assert.fail("no request when busy or invalid");
+  assert.equal(await monitor.imagesAbsent(["bad\nname.exe"]),false);
+  monitor.queue.push({});
+  assert.equal(await monitor.imagesAbsent(images),false);
+});
+
+test("a monitor timeout, error or possible match requires path checks for both engine images", async t=>{
+  const {findLocalProcesses}=service("localProcesses");
+  const {Monitor}=service("desktop");
+  const monitor=new Monitor("unused");
+  const images=["first.exe","second.exe"], seen=[];
+  const lookup=async file=>{seen.push(file);return [13]};
+  const find=()=>findLocalProcesses("bin",images,names=>monitor.imagesAbsent(names),lookup);
+  monitor.request=async()=>"0";
+  assert.deepEqual(await find(),[]);
+  assert.deepEqual(seen,[]);
+  for(const request of [async()=>"1",async()=>{throw Error("bad hash")},()=>new Promise(()=>{})]){
+    monitor.request=request;
+    seen.length=0;
+    assert.deepEqual(await find(),[13]);
+    assert.deepEqual(seen,images.map(name=>path.join("bin",name)));
+  }
+});
+
+test("an explicit Telegram toggle avoids the extra status query and only looks for its own executable",async t=>{
+  const tg=new TgWsProxyManager({...sandbox(t),imagesAbsent:async images=>{
+    assert.deepEqual(images,["TgWsProxy.exe"]);
+    return true;
+  }});
+  assert.deepEqual(await tg.findPids(),[]);
+  tg.getStatus=()=>assert.fail("unnecessary status query");
+  tg.start=async()=>"start";
+  tg.stop=async()=>"stop";
+  assert.equal(await tg.toggle(true),"start");
+  assert.equal(await tg.toggle(false),"stop");
+});
+
+test("the dashboard and spawn event never wait for driver diagnostics", async t=>{
+  const pm=fakeEngine(t);
+  let finish, polls=0;
+  pm.refreshDriver=()=>{polls++;return new Promise(resolve=>{finish=resolve})};
+  const child=Object.assign(new EventEmitter(),{pid:1,exitCode:null});
+  child.kill=()=>{child.exitCode=0;child.emit("exit",0)};
+  t.mock.method(require("node:child_process"),"spawn",()=>{
+    queueMicrotask(()=>child.emit("spawn"));
+    return child;
+  });
+  assert.equal((await pm.getStatus(false)).state,"stopped");
+  assert.equal(polls,0);
+  assert.equal((await pm.start("auto")).state,"running");
+  assert.equal(polls,1);
+  finish();
+  const status=pm.getStatus(true);
+  assert.equal(polls,2);
+  finish();
+  assert.equal((await status).state,"running");
+  await pm.shutdown();
+});
+
+test("a failed profile switch always releases retained DNS settings and temporary files", async t=>{
+  const stops=[];
+  const pm=fakeEngine(t,{onAfterStop:restarting=>stops.push(restarting)});
+  t.mock.method(require("node:child_process"),"spawn",()=>{
+    const child=Object.assign(new EventEmitter(),{pid:1,exitCode:null});
+    child.kill=()=>{child.exitCode=0;child.emit("exit",0)};
+    queueMicrotask(()=>child.emit("spawn"));
+    return child;
+  });
+  await pm.start("original");
+  fs.unlinkSync(pm.executable);
+  assert.equal((await pm.start("new")).state,"error");
+  assert.deepEqual(stops,[true,false]);
+  assert.equal(pm.hasProcess(),false);
+});
+
+test("starting the selected profile keeps the backup and repairs missing settings",async t=>{
+  const {SettingsStore}=service("settingsStore");
+  const store=new SettingsStore(sandbox(t));
+  await store.load();
+  await store.save({presetId:"auto"});
+  await store.save({presetId:"vector"});
+  await store.save({presetId:"vector"});
+  assert.equal(JSON.parse(fs.readFileSync(store.filePath+".last-good")).presetId,"auto");
+  fs.unlinkSync(store.filePath);
+  await store.save({presetId:"vector"});
+  assert.equal(JSON.parse(fs.readFileSync(store.filePath)).presetId,"vector");
+});
+
+test("active lists avoid duplicate writes and recognize subdomains without substring matches", t=>{
+  const {writeActiveLists}=service("serviceRouting");
+  const {projectRoot}=sandbox(t);
+  const lists=path.join(projectRoot,"runtime/lists"), config=path.join(projectRoot,"config");
+  fs.mkdirSync(lists,{recursive:true});
+  fs.mkdirSync(config);
+  fs.writeFileSync(path.join(config,"service-domains.json"),JSON.stringify({categories:{off:["site.example"]}}));
+  fs.writeFileSync(path.join(lists,"list-main.txt"),"^site.example\ncdn.site.example\nothersite.example\n");
+  fs.writeFileSync(path.join(lists,"list-google.txt"),"google.example\n");
+  const file=path.join(lists,"list-main-active.txt");
+  writeActiveLists(projectRoot,["off"]);
+  assert.equal(fs.readFileSync(file,"utf8"),"othersite.example\n");
+  fs.utimesSync(file,1000,1000);
+  const before=fs.statSync(file).mtimeMs;
+  writeActiveLists(projectRoot,["off"]);
+  assert.equal(fs.statSync(file).mtimeMs,before);
+  fs.writeFileSync(file,"bad\n");
+  writeActiveLists(projectRoot,["off"]);
+  assert.equal(fs.readFileSync(file,"utf8"),"othersite.example\n");
+  writeActiveLists(projectRoot,[]);
+  assert.match(fs.readFileSync(file,"utf8"),/cdn\.site\.example/);
+});
+
+test("DoH accepts a reachable preferred answer before slow backups and cancels them",async()=>{
+  const {createResolver}=service("dohResolver");
+  let cancelled=0,queries=0;
+  const resolver=createResolver(async (host,provider,ms,signal)=>{
+    queries++;
+    if(provider.host==="dns.adguard-dns.com")return ["0.0.0.0","127.0.0.1","192.0.2.10","192.0.2.10"];
+    return new Promise(resolve=>signal.addEventListener("abort",()=>{cancelled++;resolve([])},{once:true}));
+  },async()=>true);
+  const result=await resolver("a.example");
+  assert.deepEqual(result,["192.0.2.10"]);
+  assert.equal(cancelled,2);
+  result.length=0;
+  assert.deepEqual(await resolver("A.example."),["192.0.2.10"]);
+  assert.equal(queries,3);
+});
+
+test("provider order survives a slow first answer, TCP failures and cancellation",async()=>{
+  const {createResolver}=service("dohResolver");
+  const tested=[];
+  const resolver=createResolver(async (_,provider)=>{
+    if(provider.ip==="94.140.14.14")await new Promise(resolve=>setImmediate(resolve));
+    return [provider.ip];
+  },async ip=>{tested.push(ip);return ip!=="94.140.14.14"});
+  assert.deepEqual(await resolver("cdn.example"),["1.1.1.1"]);
+  assert.deepEqual(tested,["94.140.14.14","1.1.1.1"]);
+  const stop=new AbortController();
+  const slow=createResolver((_,provider,ms,signal)=>new Promise(resolve=>{
+    signal.addEventListener("abort",()=>resolve([]),{once:true});
+  }));
+  const pending=slow("test.example",2500,stop.signal);
+  stop.abort();
+  await assert.rejects(pending,{name:"AbortError"});
+});
+
+test("DNS aliases share TCP probes in the same update, and a cancelled probe never enters the cache",async()=>{
+  const {createResolver}=service("dohResolver");
+  let probes=0, finish;
+  const resolve=createResolver(async()=>["192.0.2.1"],async()=>{
+    probes++;
+    if(probes===1)return new Promise(done=>{finish=done});
+    return true;
+  });
+  const stop=new AbortController();
+  const both=Promise.allSettled(["a.example","b.example"].map(host=>resolve(host,500,stop.signal)));
+  await new Promise(done=>setImmediate(done));
+  assert.equal(probes,1);
+  stop.abort();
+  finish(false);
+  for(const result of await both)assert.equal(result.reason.name,"AbortError");
+  assert.deepEqual(await resolve("a.example"),["192.0.2.1"]);
+  assert.equal(probes,2);
+});
+
+test("Windows rules and DNS start together, reuse a valid configuration and retry failed cleanup",async t=>{
+  const {dns,hostsPath}=dnsFixture(t);
+  fs.writeFileSync(hostsPath,"# local\n");
+  let reads=0, installs=0, flushes=0, disabled=[];
+  dns.removeNrpt=async()=>{if(++reads===1)throw Error("temporary error");return false};
+  dns.flushDns=async()=>{flushes++};
+  dns.getDisabledCategories=()=>disabled;
+  await dns.restore();
+  await dns.restore();
+  await dns.restore();
+  assert.equal(reads,2);
+  dns.domains=["a.example"];
+  dns.nrptServers=["192.0.2.1"];
+  dns.nrptSuffixes=[".example"];
+  let finish,started=false;
+  dns.applyNrpt=async()=>{installs++;await new Promise(resolve=>{finish=resolve});return true};
+  dns.resolveDoh=async()=>{started=true;return ["192.0.2.2"]};
+  const pending=dns.apply();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert(started);
+  assert.equal(fs.readFileSync(hostsPath,"utf8"),"# local\n");
+  finish();
+  await pending;
+  assert(dns.canRefreshInPlace());
+  await dns.apply();
+  assert.equal(installs,1);
+  assert.equal(flushes,1);
+  disabled=["discord"];
+  assert(!dns.canRefreshInPlace());
+  await dns.restore();
+  assert.equal(reads,3);
+  assert.equal(fs.readFileSync(hostsPath,"utf8"),"# local\n");
+});
+
+test("a normal HTTP check resolves once, respects the deadline, and a fresh check ignores fallback",async t=>{
+  const server=require("node:http").createServer((req,res)=>{res.writeHead(204);res.end()});
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  t.after(()=>server.close());
+  const target=`http://check.example:${server.address().port}/`;
+  let lookups=0, fallbacks=0;
+  const dns=require("node:dns/promises");
+  t.mock.method(dns,"lookup",async()=>{
+    lookups++;
+    return [{address:"127.0.0.1",family:4}];
+  });
+  const check=new HealthCheck({resolveDoh:async()=>{fallbacks++;return ["127.0.0.1"]}});
+  assert.equal((await check.probeHttps(target,1000)).httpStatus,204);
+  assert.equal(lookups,1);
+  assert.equal(fallbacks,1);
+  assert.equal((await check.probeHttps(target,1000,{fresh:true,address:"127.0.0.1"})).status,"ok");
+  assert.equal(lookups,1);
+  check.resolveDoh=(_,ms,signal)=>new Promise(resolve=>signal.addEventListener("abort",()=>resolve([])));
+  assert.equal((await check.probeHttps(target,100)).status,"timeout");
+});
+
+test("full checks bound concurrency, keep configured order and include the last failures",async()=>{
+  const targets=require("../resources/config/targets.json").targets;
+  const checker=new HealthCheck();
+  let busy=0, peak=0;
+  checker.checkTarget=async target=>{
+    peak=Math.max(peak,++busy);
+    await new Promise(resolve=>setImmediate(resolve));
+    busy--;
+    return {...target,status:target===targets.at(-1)?"timeout":"ok",latencyMs:1};
+  };
+  const report=await checker.check({targets});
+  assert.equal(peak,16);
+  assert.equal(report.total,63);
+  assert.equal(report.passed,62);
+  assert.deepEqual(report.results.map(r=>r.key),targets.map(t=>t.key));
+  peak=0;
+  const subset=await checker.check({targets},{targetKeys:targets.slice(0,5).map(t=>t.key),concurrency:2});
+  assert.equal(peak,2);
+  assert.equal(subset.total,5);
+});
+
+test("progress only includes completed services; abort stops the remaining queue",async t=>{
+  const checker=new HealthCheck(), controller=new AbortController(), updates=[];
+  const targets=["discord","youtube","discord","last"].map((category,i)=>({category,key:String(i)}));
+  let finish,calls=0;
+  checker.checkTarget=async target=>{
+    calls++;
+    if(target.key==="2")await new Promise(resolve=>{finish=resolve});
+    return {...target,status:"ok",latencyMs:20};
+  };
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const pending=checker.check({targets},{concurrency:1,signal:controller.signal,onProgress:p=>updates.push(p)});
+  await new Promise(resolve=>setImmediate(resolve));
+  t.mock.timers.tick(80);
+  assert.equal(updates[1].completed,2);
+  assert.deepEqual(updates[1].categories.map(c=>c.name),["youtube"]);
+  controller.abort();
+  finish();
+  await assert.rejects(pending,{name:"AbortError"});
+  assert.equal(calls,3);
+  t.mock.timers.tick(120);
+  assert.equal(updates.length,2);
+});
+
+test("identical scheduled, manual and reaction checks share one report and one history entry",async t=>{
+  let calls=0,finish,revision=1;
+  const history=new HealthHistory({...sandbox(t),getContext:()=>({revision,profileName:"Auto",engineRunning:true}),
+    onPoint(){},runCheck:()=>{calls++;return new Promise(resolve=>{finish=resolve})}});
+  const report={finishedAt:new Date().toISOString(),results:[],passed:0,total:0};
+  const scheduled=history.tick(), tray=history.checkFull("manual"), dashboard=history.checkFull("manual");
+  assert.equal(tray,dashboard);
+  assert.equal(history.checkFull("reaction"),tray);
+  finish(report);
+  await Promise.all([scheduled,tray,dashboard]);
+  assert.equal(calls,1);
+  assert.deepEqual(history.list().map(p=>p.source),["manual"]);
+  const next=history.checkFull("manual");
+  revision++;
+  finish(report);
+  await assert.rejects(next,{name:"AbortError"});
+  assert.equal(calls,2);
+  assert.equal(history.list().length,1);
+  await history.writeChain;
+});
+
+test("the first background check is scheduled at 1.5 seconds and respects a pause",async t=>{
+  let running=false,calls=0;
+  const history=new HealthHistory({...sandbox(t),getContext:()=>({engineRunning:running}),onPoint(){},
+    runCheck:async()=>{calls++;return {finishedAt:new Date().toISOString(),total:0,passed:0,results:[]}}});
+  t.mock.timers.enable({apis:["setTimeout"]});
+  history.scheduleSoon();
+  t.mock.timers.tick(1500);
+  assert.equal(calls,0);
+  running=true;
+  history.scheduleSoon();
+  t.mock.timers.tick(1499);
+  assert.equal(calls,0);
+  t.mock.timers.tick(1);
+  assert.equal(calls,1);
+  await history.active.promise;
+  await history.writeChain;
+  history.stop();
+});
+
+test("a paused full check stops the active HTTP requests and never writes an incomplete sample",async t=>{
+  const http=require("node:http");
+  let connected,closed;
+  const ready=new Promise(done=>{connected=done});
+  const disconnected=new Promise(done=>{closed=done});
+  const server=http.createServer((_,response)=>{
+    response.on("close",closed);
+    connected();
+  });
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  t.after(()=>{server.closeAllConnections();server.close()});
+  const target={url:`http://127.0.0.1:${server.address().port}/`,key:"local",kind:"https",category:"local"};
+  const health=new HealthCheck(),updates=[];
+  const history=new HealthHistory({...sandbox(t),getContext:()=>({engineRunning:true}),onPoint:assert.fail,
+    onProgress:p=>updates.push(p),runCheck:opts=>health.check({targets:[target]},{...opts,fresh:true})});
+  const reaction=history.checkFull("reaction");
+  await ready;
+  assert.deepEqual(updates,[]);
+  const manual=history.checkFull("manual");
+  assert.equal(manual,reaction);
+  assert.deepEqual(updates,[{completed:0,total:1,categories:[]}]);
+  history.cancel();
+  await assert.rejects(manual,{name:"AbortError"});
+  await disconnected;
+  assert.equal(updates.at(-1),null);
+  assert.deepEqual(history.list(),[]);
+});
+
+test("cancelling a profile test aborts its network checks and restores the previous profile",async()=>{
+  const starts=[];
+  let ready;
+  const checking=new Promise(resolve=>{ready=resolve});
+  const tester=comparison({
+    getStatus:async()=>({state:"running",profileId:"old"}),
+    start:async profileId=>{starts.push(profileId);return {state:"running",profileId}}
+  },{healthCheck:{check:(_,options)=>new Promise((resolve,reject)=>{
+    options.signal.addEventListener("abort",()=>reject(options.signal.reason));
+    ready();
+  })}});
+  const run=tester.run(undefined,{settleMs:150});
+  await checking;
+  tester.cancel();
+  const report=await run;
+  assert.equal(report.cancelled,true);
+  assert.deepEqual(report.results,[]);
+  assert.deepEqual(starts,["p","old"]);
+});
+
 test("a foreign PAC address in stored state never triggers a registry change", async t => {
   const proxy = new TikTokBypass(sandbox(t));
   fs.writeFileSync(proxy.stateFile, JSON.stringify({appliedPacUrl: "https://proxy.example/office.pac"}));

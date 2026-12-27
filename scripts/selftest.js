@@ -594,7 +594,9 @@ assert(fs.readFileSync(autoPath, "utf8").includes("blocked.example"), "ensureUse
   assert.strictEqual(typeof HealthCheck, "function", "HealthCheck должен экспортироваться");
   for (const name of ["dohResolver.js", "dnsBypass.js", "healthCheck.js"]) {
     const src = fs.readFileSync(path.join(SRC, "services", name), "utf8");
-    assert(src.includes("DOH_PROVIDER_PRIORITY = [1, 0, 2]"), `${name}: AdGuard DoH должен иметь приоритет над Cloudflare/Google`);
+    if (name === "dohResolver.js")
+      assert(src.includes("DOH_PROVIDER_PRIORITY = [1, 0, 2]"), "AdGuard DoH должен иметь приоритет над Cloudflare/Google");
+    else assert(src.includes('require("./dohResolver")') && src.includes("createResolver()"), `${name}: используйте общий модуль DoH`);
     assert(src.includes("hosts write failed") || name !== "dnsBypass.js", "dnsBypass.js: нет повторов записи hosts");
   }
   const { StrategyTestStore } = require(path.join(SRC, "services", "strategyTestStore.js"));

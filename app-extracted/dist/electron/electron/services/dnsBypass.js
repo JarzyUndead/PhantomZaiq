@@ -40,205 +40,7 @@ var import_node_os = require("node:os");
 var import_node_path2 = __toESM(require("node:path"));
 var import_node_util = require("node:util");
 
-// ../../../AppData/Local/Temp/opencode/orig-zaiq-src/electron/services/dohResolver.ts
-var import_dns_promises = __toESM(require("node:dns/promises"));
-var import_node_https = __toESM(require("node:https"));
-var import_node_net = __toESM(require("node:net"));
-var DOH_HOST = "cloudflare-dns.com";
-var DOH_SERVER_IP = "1.1.1.1";
-var CACHE_TTL_MS = 5 * 60 * 1e3;
-var MAX_RESPONSE_BYTES = 64 * 1024;
-var dohCache = /* @__PURE__ */ new Map();
-function isIpLiteral(hostname) {
-  return import_node_net.default.isIP(hostname) !== 0;
-}
-function isPoisonedAddress(address) {
-  return address === "0.0.0.0" || address === "::" || address === "::1" || address.startsWith("127.") || address.startsWith("::ffff:127.");
-}
-function createFixedLookup(address, family = 4) {
-  return (_hostname, options, callback) => {
-    if (options.all) callback(null, [{ address, family }]);
-    else callback(null, address, family);
-  };
-}
-function isRecord(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function parseDohAnswers(raw) {
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return [];
-  }
-  if (!isRecord(parsed) || !Array.isArray(parsed["Answer"])) return [];
-  const addresses = [];
-  for (const item of parsed["Answer"]) {
-    if (!isRecord(item)) continue;
-    if (item["type"] !== 1) continue;
-    const data = item["data"];
-    if (typeof data === "string" && import_node_net.default.isIPv4(data) && !addresses.includes(data)) {
-      addresses.push(data);
-    }
-  }
-  return addresses;
-}
-function queryDohOnce(hostname, pinCloudflare, timeoutMs) {
-  return new Promise((resolve, reject) => {
-    const path = `/dns-query?name=${encodeURIComponent(hostname)}&type=A`;
-    const request = import_node_https.default.request(
-      {
-        host: DOH_HOST,
-        servername: DOH_HOST,
-        path,
-        method: "GET",
-        headers: { accept: "application/dns-json" },
-        timeout: timeoutMs,
-        ...pinCloudflare ? { lookup: createFixedLookup(DOH_SERVER_IP, 4) } : {}
-      },
-      (response) => {
-        if ((response.statusCode ?? 0) !== 200) {
-          response.resume();
-          reject(new Error(`DoH HTTP ${response.statusCode ?? 0}`));
-          return;
-        }
-        let body = "";
-        response.setEncoding("utf8");
-        response.on("data", (chunk) => {
-          body += chunk;
-          if (body.length > MAX_RESPONSE_BYTES) {
-            request.destroy(new Error("DoH \u043E\u0442\u0432\u0435\u0442 \u0441\u043B\u0438\u0448\u043A\u043E\u043C \u0431\u043E\u043B\u044C\u0448\u043E\u0439"));
-          }
-        });
-        response.on("end", () => {
-          resolve(parseDohAnswers(body));
-        });
-        response.on("error", reject);
-      }
-    );
-    request.on("timeout", () => {
-      request.destroy(new Error("DoH \u0442\u0430\u0439\u043C\u0430\u0443\u0442"));
-    });
-    request.on("error", reject);
-    request.end();
-  });
-}
-var DOH_PROVIDERS = [
-  { host: "cloudflare-dns.com", ip: "1.1.1.1", path: (name) => `/dns-query?name=${encodeURIComponent(name)}&type=A` },
-  { host: "dns.adguard-dns.com", ip: "94.140.14.14", path: (name) => `/resolve?name=${encodeURIComponent(name)}&type=A` },
-  { host: "dns.google", ip: "8.8.8.8", path: (name) => `/resolve?name=${encodeURIComponent(name)}&type=A` }
-];
-// Порядок доверия: AdGuard DoH (94.140.14.14) не подменяется провайдерами РФ и отдаёт
-// рабочие зарубежные edge-IP; Cloudflare/Google используются только как резерв.
-var DOH_PROVIDER_PRIORITY = [1, 0, 2];
-var tcpCache = /* @__PURE__ */ new Map();
-function queryDohProvider(hostname, provider, timeoutMs) {
-  return new Promise((resolve, reject) => {
-    const request = import_node_https.default.request(
-      {
-        host: provider.host,
-        servername: provider.host,
-        path: provider.path(hostname),
-        method: "GET",
-        headers: { accept: "application/dns-json" },
-        timeout: timeoutMs,
-        lookup: createFixedLookup(provider.ip, 4)
-      },
-      (response) => {
-        if ((response.statusCode ?? 0) !== 200) {
-          response.resume();
-          reject(new Error(`DoH HTTP ${response.statusCode ?? 0}`));
-          return;
-        }
-        let body = "";
-        response.setEncoding("utf8");
-        response.on("data", (chunk) => {
-          body += chunk;
-          if (body.length > MAX_RESPONSE_BYTES) request.destroy(new Error("DoH response too large"));
-        });
-        response.on("end", () => resolve(parseDohAnswers(body)));
-        response.on("error", reject);
-      }
-    );
-    request.on("timeout", () => request.destroy(new Error("DoH timeout")));
-    request.on("error", reject);
-    request.end();
-  });
-}
-function tcpProbe(ip, port, timeoutMs) {
-  return new Promise((resolve) => {
-    const socket = import_node_net.default.connect({ host: ip, port });
-    let done = false;
-    const finish = (ok) => {
-      if (done) return;
-      done = true;
-      socket.destroy();
-      resolve(ok);
-    };
-    socket.setTimeout(timeoutMs, () => finish(false));
-    socket.once("connect", () => finish(true));
-    socket.once("error", () => finish(false));
-  });
-}
-async function reachableIps(addresses, timeoutMs = 1200) {
-  const checks = await Promise.all(addresses.map(async (ip) => {
-    const cached = tcpCache.get(ip);
-    if (cached && Date.now() - cached.at < CACHE_TTL_MS) return { ip, ok: cached.ok };
-    const ok = await tcpProbe(ip, 443, timeoutMs);
-    tcpCache.set(ip, { at: Date.now(), ok });
-    return { ip, ok };
-  }));
-  return checks.filter((row) => row.ok).map((row) => row.ip);
-}
-async function resolveViaDoh(hostname, timeoutMs = 2500) {
-  const clean = hostname.trim().toLowerCase().replace(/\.$/, "");
-  if (clean.length === 0 || isIpLiteral(clean)) return [];
-  if (!/^[a-z0-9.-]+$/.test(clean)) return [];
-  const cached = dohCache.get(clean);
-  if (cached && Date.now() - cached.at < CACHE_TTL_MS) return [...cached.addresses];
-  const results = await Promise.allSettled(DOH_PROVIDERS.map((provider) => queryDohProvider(clean, provider, timeoutMs)));
-  const providerLists = [];
-  for (const index of DOH_PROVIDER_PRIORITY) {
-    const result = results[index];
-    if (result.status !== "fulfilled") continue;
-    const list = [];
-    for (const ip of result.value) {
-      if (!import_node_net.default.isIPv4(ip)) continue;
-      if (ip === "0.0.0.0" || ip.startsWith("127.") || ip.startsWith("169.254.")) continue;
-      if (!list.includes(ip)) list.push(ip);
-    }
-    if (list.length > 0) providerLists.push(list);
-  }
-  let addresses = [];
-  if (providerLists.length > 0) {
-    addresses = providerLists[0];
-    for (const list of providerLists) {
-      let reachable = [];
-      try {
-        reachable = await reachableIps(list, 1200);
-      } catch {
-        reachable = [];
-      }
-      if (reachable.length > 0) {
-        addresses = reachable;
-        break;
-      }
-    }
-    dohCache.set(clean, { at: Date.now(), addresses });
-  }
-  return addresses;
-}
-async function resolvePublicAddress(hostname, timeoutMs = 2500) {
-  if (isIpLiteral(hostname)) return null;
-  try {
-    const result = await import_dns_promises.default.lookup(hostname, { family: 4 });
-    if (!isPoisonedAddress(result.address)) return null;
-  } catch {
-  }
-  const addresses = await resolveViaDoh(hostname, timeoutMs);
-  const ipv4 = addresses.find((address) => import_node_net.default.isIPv4(address));
-  return ipv4 ?? null;
-}
+const {createResolver} = require("./dohResolver");
 
 // ../../../AppData/Local/Temp/opencode/orig-zaiq-src/electron/services/serviceRouting.ts
 var import_node_fs = require("node:fs");
@@ -391,6 +193,9 @@ var DnsBypass = class {
   nrptServers = [];
   nrptSuffixes = [];
   applied = false;
+  // Always check for a previous crash on startup, and retry after errors.
+  nrptNeedsCleanup = true;
+  nrptKey = null;
   revision = 0;
   queue = Promise.resolve();
   constructor(options) {
@@ -400,12 +205,13 @@ var DnsBypass = class {
     this.hostsPath = options.hostsPath ?? defaultHostsPath();
     this.configPath = import_node_path2.default.join(options.projectRoot, "config", "dns-bypass.json");
     this.dynamicPath = import_node_path2.default.join(options.projectRoot, "core", "dns-bypass-dynamic.json");
-    this.resolveDoh = options.resolveDoh ?? resolveViaDoh;
+    this.resolveDoh = options.resolveDoh ?? createResolver();
     this.isEnabled = options.isEnabled;
     this.getDisabledCategories = options.getDisabledCategories ?? (() => []);
     this.onLog = options.onLog;
   }
   async load() {
+    this.appliedCategories = null;
     this.serviceDomains = loadServiceDomainMap(this.projectRoot);
     try {
       const raw = JSON.parse(await (0, import_promises.readFile)(this.configPath, "utf8"));
@@ -457,6 +263,10 @@ var DnsBypass = class {
   }
   isApplied() {
     return this.applied;
+  }
+  canRefreshInPlace() {
+    return this.applied && this.isEnabled() && !this.lookupController &&
+      this.appliedCategories === JSON.stringify(this.getDisabledCategories());
   }
   /** Статический рабочий IP для домена (если задан в overrides). */
   getOverrideAddress(hostname) {
@@ -557,9 +367,11 @@ var DnsBypass = class {
   }
   cancelPending() {
     this.revision++;
+    this.lookupController?.abort();
   }
   restore() {
     this.cancelPending();
+    this.appliedCategories = null;
     this.applied = false;
     return this.enqueue(() => this.restoreNow());
   }
@@ -581,29 +393,46 @@ var DnsBypass = class {
     this.queue = next;
     return next;
   }
+  async syncNrpt(suffixes) {
+    try {
+      if (suffixes.length && this.nrptServers.length) {
+        const key = JSON.stringify([suffixes, this.nrptServers]);
+        if (this.applied && this.nrptKey === key) return true;
+        this.nrptKey = null;
+        this.nrptNeedsCleanup = true;
+        const installed = await this.applyNrpt(suffixes);
+        if (installed) this.nrptKey = key;
+        return installed;
+      }
+      if (this.applied && this.nrptNeedsCleanup) await this.clearNrpt();
+    } catch (error) {
+      this.onLog("warn", `DNS-обход: не удалось применить правила NRPT — ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return false;
+  }
+  async clearNrpt() {
+    this.nrptKey = null;
+    const changed = await this.removeNrpt();
+    this.nrptNeedsCleanup = false;
+    return changed;
+  }
   async applyNow(revision, candidate) {
     if (revision !== this.revision || (this.systemDns && process.platform !== "win32")) return;
     if (!this.isEnabled()) {
       await this.restoreNow();
       return;
     }
+    const categories = JSON.stringify(this.getDisabledCategories());
     const active = this.effectiveEntries();
     if (active.domains.length === 0 && active.overrides.size === 0 && active.nrptSuffixes.length === 0) {
       await this.restoreNow();
       return;
     }
-    let nrptApplied = false;
-    try {
-      if (active.nrptSuffixes.length && this.nrptServers.length)
-        nrptApplied = await this.applyNrpt(active.nrptSuffixes);
-      else if (this.applied)
-        await this.removeNrpt();
-    } catch (error) {
-      this.onLog(
-        "warn",
-        `DNS-\u043E\u0431\u0445\u043E\u0434: \u043D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043F\u0440\u0438\u043C\u0435\u043D\u0438\u0442\u044C \u043F\u0440\u0430\u0432\u0438\u043B\u0430 NRPT \u2014 ${error instanceof Error ? error.message : String(error)}`
-      );
-    }
+    // DoH providers have fixed IPs, so lookups do not depend on Windows
+    // installing the rules. Always join both tasks before releasing the queue.
+    const previousKey = this.nrptKey;
+    const installing = this.syncNrpt(active.nrptSuffixes);
+    const controller = this.lookupController = new AbortController();
     const entries = [];
     for (const [domain, ips] of active.overrides) {
       for (const ip of ips.slice(0, MAX_IPS_PER_DOMAIN)) entries.push(`${ip} ${domain}`);
@@ -617,13 +446,18 @@ var DnsBypass = class {
         dohCursor += 1;
         const domain = dohDomains[index];
         if (domain === void 0) break;
-        resolved.push({
-          domain,
-          addresses: candidate?.host === domain ? [candidate.address] : await this.resolveDoh(domain)
-        });
+        try {
+          const addresses = candidate?.host === domain ? [candidate.address]
+            : await this.resolveDoh(domain, 2500, controller.signal);
+          resolved[index] = {domain, addresses};
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          resolved[index] = {domain, addresses:[]};
+        }
       }
     });
-    await Promise.all(dohWorkers);
+    const [nrptApplied] = await Promise.all([installing, ...dohWorkers]);
+    this.lookupController = null;
     if (revision !== this.revision) return;
     const nextDynamicResolved = /* @__PURE__ */ new Map();
     for (const item of resolved) {
@@ -665,7 +499,8 @@ var DnsBypass = class {
     }
     this.dynamicResolved = hostsApplied ? nextDynamicResolved : new Map();
     this.applied = hostsApplied || nrptApplied;
-    if (hostsChanged || nrptApplied) await this.flushDns();
+    this.appliedCategories = this.applied ? categories : null;
+    if (hostsChanged || this.nrptKey !== previousKey) await this.flushDns();
     if (hostsApplied || nrptApplied) {
       const parts = [];
       if (hostsApplied) parts.push(`${entries.length} записей hosts (${active.overrides.size} статических${this.dynamicResolved.size > 0 ? `, ${this.dynamicResolved.size} динамических` : ""} доменов)`);
@@ -719,7 +554,7 @@ var DnsBypass = class {
     if (this.systemDns && process.platform !== "win32") return;
     let changed = false;
     try {
-      changed = await this.removeNrpt();
+      if (this.nrptNeedsCleanup) changed = await this.clearNrpt();
     } catch (error) {
       this.onLog(
         "warn",

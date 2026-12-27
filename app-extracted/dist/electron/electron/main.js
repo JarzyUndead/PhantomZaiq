@@ -301,6 +301,9 @@ async function persistSettings(services, patch) {
         services.processManager.currentStatus().state !== "stopped")
         throw new Error("Смена активного профиля заблокирована режимом «Играю»");
     const saved = await services.store.save(patch);
+    const profileChanged = current.presetId !== saved.presetId;
+    if (networkChange || profileChanged || current.gameMode !== saved.gameMode) services.healthHistory.cancel();
+    if (!profileChanged && patch.presetId !== undefined && Object.keys(patch).length === 1) return saved;
     if(patch.gameMode!==undefined)services.onGameModeChanged?.();
     if(patch.quiet!==undefined)services.updates?.sync();
     if (patch.autoReaction !== undefined)
@@ -388,6 +391,7 @@ async function runTrayAction(services, action) {
         await action();
     }
     catch (error) {
+        if (error?.name === "AbortError") return;
         const message = error instanceof Error ? error.message : String(error);
         services.processManager.log("error", message);
         showNotification(services.projectRoot, "PhantomZaiq", message);
@@ -398,11 +402,7 @@ async function runTrayAction(services, action) {
     }
 }
 async function checkFromTray(services) {
-    const report = await services.healthCheck.check(activeTargets(services), {
-        timeoutMs: services.store.get().healthTimeoutMs,
-        fresh:services.processManager.currentStatus().profileId === "auto",
-    });
-    services.healthHistory.record(report, "manual");
+    const report = await services.checkFull("manual");
     const failed = report.results
         .filter((result) => result.status !== "ok")
         .map((result) => result.category);
@@ -670,6 +670,12 @@ function parseHealthOptions(value) {
     }
     return options;
 }
+// An interrupted measurement has no report. Keep expected cancellations out
+// of Electron's IPC error log, while propagating actual failures.
+function interruptedCheck(error) {
+    if (error?.name === "AbortError") return null;
+    throw error;
+}
 function assertListId(value, listManager) {
     const id = requireString(value, "Идентификатор списка");
     if (!listManager.isListId(id))
@@ -836,15 +842,17 @@ function registerIpc(services) {
     });
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.processStart, async (_event, rawProfileId) => {
         const profileId = requireString(rawProfileId, "Идентификатор профиля");
-        await services.profiles.resolve(profileId);
+        const revision = services.processManager.revision;
+        if (profileId !== services.store.get().presetId) await services.profiles.resolve(profileId);
         await persistSettings(services, { presetId: profileId });
+        if (revision !== services.processManager.revision) return services.processManager.currentStatus();
         return services.processManager.start(profileId);
     });
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.processStop, () => {
         return stopEngine(services);
     });
-    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.processStatus, () => {
-        return services.processManager.getStatus();
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.processStatus, (_, waitForDriver) => {
+        return services.processManager.getStatus(waitForDriver === true);
     });
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.processCleanup, () => stopEngine(services, true));
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.logsList, (_event, rawLimit) => {
@@ -930,25 +938,26 @@ function registerIpc(services) {
         services.processManager.log("info", `Список «${result.info.title}»: добавлено ${result.added}, дублей ${result.duplicates}, отклонено ${result.invalid}`);
         return result;
     });
-    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.healthCheck, (_event, rawOptions) => {
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.healthCheck, async (_event, rawOptions) => {
         const options = parseHealthOptions(rawOptions);
-        return services.healthCheck
-            .check(activeTargets(services), {...options, fresh:services.processManager.currentStatus().profileId === "auto"})
-            .then((report) => {
-            // В историю пишем только полные проверки, а не точечные.
-            if (options.targetKeys === undefined || options.targetKeys.length === 0) {
-                services.healthHistory.record(report, "manual");
-            }
-            return report;
+        if (!options.targetKeys?.length) return services.checkFull("manual", options).catch(interruptedCheck);
+        await services.ready;
+        return services.healthCheck.check(activeTargets(services), {
+            ...options, fresh:services.processManager.currentStatus().profileId === "auto"
         });
     });
-    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.historyList, (_,view) => services.healthHistory.list(view));
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.historyList, async (_,view) => {
+        await services.historyReady;
+        return services.healthHistory.list(view);
+    });
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.historyClear, async () => {
+        await services.historyReady;
         await services.healthHistory.clear();
     });
-    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.healthCheckSite, (_event, rawHost, rawTimeout) => {
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.healthCheckSite, async (_event, rawHost, rawTimeout) => {
         const host = requireString(rawHost, "Адрес для проверки");
         const timeoutMs = typeof rawTimeout === "number" ? rawTimeout : undefined;
+        await services.ready;
         return services.healthCheck.checkSite(host, timeoutMs);
     });
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.snapshotsList, () => services.snapshotManager.list());
@@ -961,6 +970,7 @@ function registerIpc(services) {
             throw new Error("Дождитесь окончания автоподбора профиля");
         const id = requireString(rawId, "Идентификатор снапшота");
         const result = await services.snapshotManager.apply(id);
+        services.healthHistory.cancel();
         if (result.restored.some(name => name === "config/dns-bypass.json" || name === "config/service-domains.json"))
             await services.reloadServiceConfig();
         if(result.restored.includes("core/settings.json")){
@@ -984,7 +994,7 @@ function registerIpc(services) {
         await persistSettings(services,{autoReaction:patch});
         return services.autoReaction.getState();
     });
-    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.autoReactionCheckNow, () => services.autoReaction.checkNow());
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.autoReactionCheckNow, () => services.autoReaction.checkNow().catch(interruptedCheck));
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.routerStatus, () => services.routerManager.getStatus());
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.routerTest, () => services.routerManager.getStatus({ force: true }));
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.routerToggle, (_event, desired) => {
@@ -1028,6 +1038,7 @@ async function bootstrap() {
     const processManager = new processManager_1.ProcessManager({
         projectRoot,
         profiles,
+        imagesAbsent: images => servicesRef?.imagesAbsent?.(images),
         getSettings: () => servicesRef?.gameActive ? {...store.get(),gameMode:true} : store.get(),
         getAutoRules: () => servicesRef?.autoBypass.activeRules(),
         getDisabledCategories: () => store.get().disabledCategories,
@@ -1042,14 +1053,22 @@ async function bootstrap() {
             return repaired;
         },
         onBeforeStart: async signal => {
-            if (!dnsBypass || !store.get().dnsBypass || dnsBypass.isApplied()) return;
+            await ready;
+            if (signal.aborted) return;
+            if (!dnsBypass || !store.get().dnsBypass || (processManager.holdCleanup && dnsBypass.isApplied())) return;
             const cancel = () => dnsBypass.cancelPending();
             signal.addEventListener("abort", cancel, {once: true});
             try { await dnsBypass.apply(); }
             finally { signal.removeEventListener("abort", cancel); }
         },
-        onAfterStop: () => (dnsBypass ? dnsBypass.restore() : Promise.resolve()),
+        onAfterStop: restarting => {
+            // The next profile revalidates hosts and resolutions before spawn.
+            // Keep unchanged Windows rules only for a direct, in-app switch.
+            if (restarting && !quitting && dnsBypass?.canRefreshInPlace()) return;
+            return dnsBypass?.restore();
+        },
         onStatus: (status) => {
+            if (lastEngineState !== status.state) servicesRef?.healthHistory.cancel();
             if (servicesRef?.strategyTester.isRunning() === true || servicesRef?.autoBypass?.isTuning?.() === true) {
                 lastEngineState = status.state;
                 return;
@@ -1070,21 +1089,31 @@ async function bootstrap() {
         getDisabledCategories: () => store.get().disabledCategories,
         onLog: (level, message) => processManager.log(level, message),
     });
-    await dnsBypass.load();
+    // Recover previous DNS changes while the window loads. No launch or
+    // service check may run against DNS left over from a failed session.
+    const dnsReady = dnsBypass.restore();
     const tiktok = new tiktokBypass_1.TikTokBypass({
         projectRoot,
         onLog: (level, message) => processManager.log(level, message),
         onState: (state) => sendToWindows(ipcChannels_1.IpcChannels.tiktokStateEvent, state),
     });
-    await tiktok.init();
     const healthCheck = new healthCheck_1.HealthCheck({
         getStaticHost: (hostname) => dnsBypass.isApplied() && store.get().dnsBypass ? dnsBypass.getHostAddress(hostname) : null,
     });
     const snapshotManager = new snapshotManager_1.SnapshotManager({ projectRoot });
     const loadEnabledTargets = () => filterTargetsByDisabled((0, config_1.loadTargets)(projectRoot), store.get().disabledCategories);
+    const defaults = () => ({timeoutMs:store.get().healthTimeoutMs, concurrency:healthCheck_1.DEFAULT_CONCURRENCY});
+    const checkFull = async (source, options) => {
+        await ready;
+        if (quitting || strategyTester.isRunning() || autoBypass.isTuning() ||
+            ["starting", "stopping"].includes(processManager.currentStatus().state))
+            throw Error("Дождитесь завершения переключения профиля");
+        return healthHistory.checkFull(source, {...defaults(), ...options});
+    };
     const autoReaction = new autoReaction_1.AutoReaction({
         paused: () => quitting || !servicesRef || servicesRef.strategyTester.isRunning() || servicesRef.networkPaused || servicesRef.vpnPaused || servicesRef.gameActive || store.get().gameMode || servicesRef.autoBypass.isProcessing(),
         healthCheck,
+        checkFull: () => checkFull("reaction"),
         processManager,
         loadTargets: loadEnabledTargets,
         getFallbackPresetId: () => store.get().presetId,
@@ -1105,19 +1134,24 @@ async function bootstrap() {
         projectRoot,
         onLog: (level, message) => processManager.log(level, message),
     });
-    await strategyTestStore.load();
     const healthHistory = new healthHistory_1.HealthHistory({
         projectRoot,
-        runCheck: () => healthCheck.check(loadEnabledTargets(), {
-            timeoutMs: store.get().healthTimeoutMs, fresh:processManager.currentStatus().profileId === "auto"
+        defaults,
+        onProgress: progress => sendToWindows("health:progress", progress),
+        runCheck: options => healthCheck.check(loadEnabledTargets(), {
+            ...options, fresh:processManager.currentStatus().profileId === "auto"
         }),
         getContext: () => {
             const status = processManager.currentStatus();
+            const current = store.get();
             return {
                 // Во время автоподбора движок перезапускается — такие замеры не пишем.
                 engineRunning: !quitting && status.state === "running" && !strategyTester.isRunning() && !servicesRef?.autoBypass.isTuning() &&
                     !servicesRef?.gameActive && !store.get().gameMode && !servicesRef?.vpnPaused && !servicesRef?.networkPaused,
                 revision:processManager.revision,
+                state:status.state,
+                disabled:current.disabledCategories,
+                dns:current.dnsBypass,
                 profileName: status.profileName,
             };
         },
@@ -1182,10 +1216,15 @@ async function bootstrap() {
         onLog: (level, message) => processManager.log(level, message),
         onStatus: (status) => sendToWindows(ipcChannels_1.IpcChannels.routerStatusEvent, status),
     });
-    const [, ,profileList]=await Promise.all([healthHistory.load(),routerManager.load(),profiles.list(),autoBypass.loadState()]);
+    const historyReady = healthHistory.load();
+    const ready = Promise.all([historyReady, dnsReady]);
+    const [profileList] = await Promise.all([
+        profiles.list(), routerManager.load(), autoBypass.loadState(), dnsBypass.load(), tiktok.init(), strategyTestStore.load()
+    ]);
     healthHistory.start();
     const tgws = new tgwsProxyManager_1.TgWsProxyManager({
         projectRoot,
+        imagesAbsent: images => servicesRef?.imagesAbsent?.(images),
         onLog: (level, message) => processManager.log(level, message),
         onStatus: (status) => sendToWindows(ipcChannels_1.IpcChannels.tgwsStatusEvent, status),
         openExternal: (url) => electron_1.shell.openExternal(url),
@@ -1201,6 +1240,7 @@ async function bootstrap() {
         processManager,
         listManager,
         healthCheck,
+        ready, historyReady, checkFull,
         snapshotManager,
         autoReaction,
         autoBypass,
@@ -1217,8 +1257,6 @@ async function bootstrap() {
             await dnsBypass.enqueue(() => dnsBypass.load());
         },
     };
-    // Убираем временные записи hosts/NRPT, оставшиеся после аварийного завершения.
-    await dnsBypass.restore();
     servicesRef = services;
     const desktop = await require("./services/desktop").register(electron_1,services,
         ()=>showMainWindow(services),()=>refreshProfileCache(services));
@@ -1228,7 +1266,7 @@ async function bootstrap() {
     if(desktop.startInTray&&tray&&!tray.isDestroyed()&&!requestedWindow&&!mainWindow)trayOnly=true;
     else if(!mainWindow)createMainWindow(services);
     registerEmergencyHotkey(services);
-    await desktop.init();
+    await Promise.all([desktop.init(), ready]);
     if (quitting) return;
     void services.updates.start();
     autoBypass.start();
@@ -1241,8 +1279,10 @@ async function bootstrap() {
                 processManager.log("warn", `TikTok-обход: автозапуск не удался — ${error instanceof Error ? error.message : String(error)}`);
             });
         }
-        if (settings.autoStartEngine && !settings.gameMode && !services.gameActive) {
-            void processManager.start(settings.presetId).catch((error) => {
+        const current = store.get();
+        if (settings.autoStartEngine && current.autoStartEngine && !current.gameMode && !services.gameActive &&
+            processManager.revision === 0 && !strategyTester.isRunning()) {
+            void processManager.start(current.presetId).catch((error) => {
                 processManager.log("error", `Автозапуск профиля не удался: ${error instanceof Error ? error.message : String(error)}`);
             });
         }

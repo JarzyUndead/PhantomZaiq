@@ -124,7 +124,7 @@ class HealthHistory {
     filePath;
     points = [];
     timer = null;
-    busy = false;
+    active = null;
     revision = 0;
     writeChain = Promise.resolve();
     constructor(options) {
@@ -177,6 +177,7 @@ class HealthHistory {
     }
     async clear() {
         this.revision++;
+        this.cancel();
         this.points = [];
         await this.persist();
     }
@@ -230,36 +231,80 @@ class HealthHistory {
     stop() {
         this.revision++;
         clearTimeout(this.soon);
+        this.cancel();
         if (this.timer !== null)
             clearInterval(this.timer);
         this.timer = null;
     }
     /** Замер через небольшую паузу после запуска движка. */
-    scheduleSoon(delayMs = 20000) {
+    scheduleSoon(delayMs = 1500) {
         clearTimeout(this.soon);
         this.soon = setTimeout(() => {
             void this.tick();
         }, delayMs);
         this.soon.unref();
     }
-    async tick() {
-        const revision = this.revision;
-        const initial = this.options.getContext();
-        if (this.busy || !initial.engineRunning)
-            return;
-        this.busy = true;
+    cancel() {
+        if (!this.active) return;
+        const job = this.active;
+        this.active = null;
+        job.controller.abort(new DOMException("Проверка отменена: состояние изменилось", "AbortError"));
+        if (job.source !== "reaction") this.options.onProgress?.(null);
+    }
+    // A check from the dashboard, tray and scheduled sampler can overlap.
+    // Share only the current run, never a completed result or a trial profile.
+    checkFull(source, options = {}) {
+        const context = this.options.getContext();
+        const key = JSON.stringify([this.revision, context, options.timeoutMs, options.concurrency]);
+        if (this.active?.key === key) {
+            const job = this.active;
+            if (source === "manual" || job.source === "reaction") {
+                const reveal = job.source === "reaction" && source !== "reaction";
+                job.source = source;
+                if (reveal && job.progress) this.options.onProgress?.(job.progress);
+            }
+            return job.promise;
+        }
+        this.cancel();
+        const job = {key, source, controller:new AbortController()};
+        this.active = job;
+        job.promise = this.runFull(job, context, options);
+        return job.promise;
+    }
+    async runFull(job, context, options) {
+        const {signal} = job.controller;
         try {
-            const report = await this.options.runCheck();
-            const latest = this.options.getContext();
-            if (revision === this.revision && latest.engineRunning && latest.profileName === initial.profileName &&
-                latest.revision === initial.revision)
-                this.record(report, "auto");
+            const report = await this.options.runCheck({
+                ...options, signal,
+                onProgress:this.options.onProgress && (value => {
+                    if (this.active !== job) return;
+                    job.progress = value;
+                    if (job.source !== "reaction") this.options.onProgress(value);
+                }),
+            });
+            signal.throwIfAborted();
+            if (JSON.stringify(this.options.getContext()) !== JSON.stringify(context))
+                throw new DOMException("Проверка отменена: состояние изменилось", "AbortError");
+            if (job.source !== "reaction") {
+                if (context.engineRunning) clearTimeout(this.soon);
+                this.record(report, job.source);
+            }
+            return report;
+        } finally {
+            if (this.active === job) {
+                this.active = null;
+                if (job.source !== "reaction") this.options.onProgress?.(null);
+            }
         }
-        catch (error) {
-            this.options.onLog("warn", `История доступности: проверка не удалась — ${error instanceof Error ? error.message : String(error)}`);
-        }
-        finally {
-            this.busy = false;
+    }
+    async tick() {
+        if (!this.options.getContext().engineRunning) return;
+        if (this.active && this.active.source !== "reaction") return;
+        try {
+            await this.checkFull("auto", this.options.defaults?.());
+        } catch (error) {
+            if (error?.name !== "AbortError")
+                this.options.onLog("warn", `История доступности: проверка не удалась — ${error instanceof Error ? error.message : String(error)}`);
         }
     }
     persist() {

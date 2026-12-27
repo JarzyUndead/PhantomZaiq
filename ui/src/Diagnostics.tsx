@@ -1,5 +1,5 @@
 import {useEffect,useMemo,useRef,useState} from "react";
-import {api,type Check,type EngineStatus,type Info,type LogEntry,type Report} from "./api";
+import {api,type Check,type CheckProgress,type EngineStatus,type Info,type LogEntry,type Report} from "./api";
 import {t} from "./language";
 
 const limit=400;
@@ -28,12 +28,13 @@ export default function Diagnostics({mini}:{mini:boolean}){
   const [follow,setFollow]=useState(true),log=useRef<HTMLPreElement>(null);
   const [host,setHost]=useState(""),[site,setSite]=useState<Check>(),[report,setReport]=useState<Report>();
   const [message,setMessage]=useState(""),[busy,setBusy]=useState(false);
+  const [progress,setProgress]=useState<CheckProgress|null>(null);
   async function run(task:()=>Promise<void>){
     setBusy(true);setMessage("");
     try{await task()}catch(e){setMessage(String(e))}finally{setBusy(false)}
   }
   async function refresh(){
-    const [app,state,config,files]=await Promise.all([api.app.info(),api.process.status(),api.targets.list(),api.lists.list()]);
+    const [app,state,config,files]=await Promise.all([api.app.info(),api.process.status(true),api.targets.list(),api.lists.list()]);
     setInfo(app);setStatus(state);setTargets(config.targets.length);
     setLists([files.filter(f=>f.exists).length,files.length]);
   }
@@ -44,8 +45,9 @@ export default function Diagnostics({mini}:{mini:boolean}){
   }
   useEffect(()=>{
     const off=api.process.onStatus(setStatus);
+    const stop=api.health.onProgress(setProgress);
     void run(refresh);
-    return off;
+    return ()=>{off();stop()};
   },[]);
   useEffect(()=>{
     if(mini)return;
@@ -112,8 +114,11 @@ export default function Diagnostics({mini}:{mini:boolean}){
       <h2>{t("Доступность сервисов","Service availability")}</h2>
       <button className="pz-btn" disabled={busy} onClick={()=>run(async()=>{
         const {healthTimeoutMs}=await api.settings.get();
-        setReport(await api.health.check({timeoutMs:healthTimeoutMs}));
+        const next=await api.health.check({timeoutMs:healthTimeoutMs});
+        setReport(next??undefined);
+        if(!next)setMessage(t("Проверка отменена: состояние изменилось","Check cancelled because the state changed"));
       })}>{t("Проверить сервисы","Check services")}</button>
+      {progress&&<p>{t("Проверено адресов","Addresses checked")}: {progress.completed}/{progress.total}</p>}
       {report&&<>
         <p>{report.passed}/{report.total} · {report.durationMs} ms</p>
         {[...report.results].sort((a,b)=>Number(a.status==="ok")-Number(b.status==="ok")).map((r,i)=><p key={i}>{r.category} · {describe(r)}</p>)}

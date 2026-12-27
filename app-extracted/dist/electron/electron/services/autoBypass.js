@@ -818,7 +818,7 @@ class AutoBypass {
         try {
             this.deps.onLog("warn", `Авто-обход: ${host} недоступен через «${initial.profileName ?? originalId}». Быстрый автоподбор стратегии (${candidates.length} вариантов)…`);
             for (const candidate of candidates) {
-                const check = await pm.getStatus();
+                const check = await pm.getStatus(false);
                 if (this.stopped || this.deps.paused?.())
                     return;
                 if (check.state !== "running" || check.profileId !== currentId) {
@@ -835,7 +835,7 @@ class AutoBypass {
                 currentId = candidate.id;
                 this.deps.onLog("info", `Авто-обход: пробую «${candidate.name}» для ${host}…`);
                 await sleep(this.options.settleMs);
-                const checkAfterStart = await pm.getStatus();
+                const checkAfterStart = await pm.getStatus(false);
                 if (checkAfterStart.state !== "running" || checkAfterStart.profileId !== candidate.id) {
                     this.deps.onLog("info", "Авто-обход: автоподбор прерван во время проверки стратегии");
                     return;
@@ -868,7 +868,7 @@ class AutoBypass {
                 return;
             }
             this.recordOutcome(host, { profileId: originalId, profileName: initial.profileName, at: new Date().toISOString(), tuned: false, failed: true });
-            const current = await pm.getStatus();
+            const current = await pm.getStatus(false);
             if (!this.stopped && !this.deps.paused?.() && currentId !== originalId && current.state === "running" && current.profileId === currentId) {
                 try {
                     await pm.start(originalId);
@@ -882,7 +882,7 @@ class AutoBypass {
         finally {
             let finalState = null;
             try {
-                finalState = await pm.getStatus();
+                finalState = await pm.getStatus(false);
             }
             catch {
                 finalState = null;

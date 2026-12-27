@@ -41,6 +41,18 @@ function normalize(input) {
 
 class Monitor {
     constructor(file,appPath) { this.file=file;this.appPath=appPath;this.queue=[];this.generation=0; }
+    async imagesAbsent(images) {
+        if (this.queue.length || !images.length || images.some(name=>!(/^[\w-]+\.exe$/i.test(name)))) return false;
+        let timer;
+        try {
+            const names = images.map(name=>name.slice(0,-4)).join(",");
+            const result = await Promise.race([
+                this.request("games:"+names),
+                new Promise(resolve=>{timer=setTimeout(()=>resolve(null),120)})
+            ]);
+            return result === "0";
+        } finally { clearTimeout(timer); }
+    }
     async request(command) {
         if(!this.child&&this.appPath){
             const generation=this.generation;
@@ -142,6 +154,7 @@ async function register(electron,services,show,refresh) {
     const recovery=await fs.access(marker).then(()=>true,()=>false);
     await fs.writeFile(marker,new Date().toISOString());
     const monitor=new Monitor(path.join(services.projectRoot,"assets","PzMonitor.exe"),app.getAppPath());
+    services.imagesAbsent=images=>monitor.imagesAbsent(images);
     const log=e=>services.processManager.log("warn",String(e));
     const loaded=await loadPrefs(file,normalize);
     let prefs=loaded.prefs, previous, bounds, automatic=false, lastMinute="", busy=false, exiting=false;
@@ -149,6 +162,7 @@ async function register(electron,services,show,refresh) {
     const setGame=active=>{
         if(automatic===active)return;
         automatic=active;services.gameActive=active;
+        if(active)services.healthHistory.cancel();
         observe();
         for(const w of BrowserWindow.getAllWindows())w.webContents.send("desktop:game",active);
     };
@@ -157,14 +171,17 @@ async function register(electron,services,show,refresh) {
     const handle=(name,fn)=>ipcMain.handle("desktop:"+name,fn);
     const connection=new ConnectionState();
     const outages=new Outages(path.join(dir,"outages.json"),state=>{
-        services.networkPaused=!!state.current||state.last?.replies===0;
+        const paused=!!state.current||state.last?.replies===0;
+        if(paused&&!services.networkPaused)services.healthHistory.cancel();
+        services.networkPaused=paused;
         for(const w of BrowserWindow.getAllWindows())w.webContents.send("desktop:outages",state);
     },log);
     await outages.load();
     let comparing;
     handle("outages",()=>outages.status());
     handle("clearOutages",()=>outages.clear());
-    handle("families",()=>{
+    handle("families",async()=>{
+        await services.ready;
         if(automatic||services.store.get().gameMode)throw Error("Отключите режим «Играю»");
         return comparing??=compareFamilies().finally(()=>{comparing=undefined});
     });
@@ -198,6 +215,7 @@ async function register(electron,services,show,refresh) {
             lastSign=sign;
             if(services.vpnPaused&&!state.paused&&services.processManager.currentStatus().state==="running")
                 services.healthHistory.scheduleSoon();
+            if(!services.vpnPaused&&state.paused)services.healthHistory.cancel();
             services.vpnPaused=state.paused;
             services.processManager.log("info",`AmneziaVPN: ${state.active===null?"нет данных":state.active?"адаптер активен":"адаптер не обнаружен"} · фоновые переключения: ${state.paused?"пауза":"без ограничений VPN"}`);
             for(const w of BrowserWindow.getAllWindows())w.webContents.send("desktop:connection",state);
@@ -208,7 +226,8 @@ async function register(electron,services,show,refresh) {
     const observer=setInterval(observe,5000);
     services.onGameModeChanged=observe;
     handle("connection",observe);
-    handle("compare",()=>{
+    handle("compare",async()=>{
+        await services.ready;
         if(services.gameActive||services.store.get().gameMode)throw Error("Проверка отключена в режиме «Играю»");
         return checkingSites??=checkSites(services.healthCheck).finally(()=>{checkingSites=undefined});
     });
@@ -269,10 +288,12 @@ async function register(electron,services,show,refresh) {
         return {memory,privateMiB,commitMiB};
     });
     handle("ping",async()=>{
+        await services.ready;
         if(automatic||services.store.get().gameMode)throw Error("Проверка отключена в режиме «Играю»");
         return Number(await monitor.request("ping"));
     });
     handle("dns",async()=>{
+        await services.ready;
         const resolver=new Resolver({timeout:2500,tries:1});
         return Promise.all(["example.com","www.microsoft.com","github.com"].map(async host=>{
             const start=performance.now();

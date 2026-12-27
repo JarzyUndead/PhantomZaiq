@@ -81,6 +81,7 @@ class AutoReaction {
         this.timer = setInterval(() => {
             if(this.deps.paused?.())return;
             void this.checkNow().catch((error) => {
+                if (error?.name === "AbortError") return;
                 this.deps.onLog("error", `Авто-реакция: ошибка проверки — ${error instanceof Error ? error.message : String(error)}`);
             });
         }, this.settings.intervalMs);
@@ -103,7 +104,7 @@ class AutoReaction {
         this.checking = true;
         const revision = this.revision;
         try {
-            const report = await this.deps.healthCheck.check(this.deps.loadTargets());
+            const report = await (this.deps.checkFull?.() ?? this.deps.healthCheck.check(this.deps.loadTargets()));
             if (revision !== this.revision) return report;
             this.lastCheckAt = new Date().toISOString();
             if (report.failed > 0) {
@@ -133,7 +134,7 @@ class AutoReaction {
             this.deps.notify("PhantomZaiq: проблемы с сетью", message);
         }
         if (this.settings.action === "restart" || this.settings.action === "restart-and-notify") {
-            const status = await this.deps.processManager.getStatus();
+            const status = await this.deps.processManager.getStatus(false);
             if(revision !== this.revision || !this.timer || this.deps.paused?.())return;
             if (status.state !== "running") {
                 this.deps.onLog("warn", "Авто-реакция: процесс не запущен, перезапуск пропущен");

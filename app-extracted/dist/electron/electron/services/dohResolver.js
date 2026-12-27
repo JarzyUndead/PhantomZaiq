@@ -1,245 +1,148 @@
 "use strict";
-var __create = Object.create;
-var __defProp = Object.defineProperty;
-var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
-var __getOwnPropNames = Object.getOwnPropertyNames;
-var __getProtoOf = Object.getPrototypeOf;
-var __hasOwnProp = Object.prototype.hasOwnProperty;
-var __export = (target, all) => {
-  for (var name in all)
-    __defProp(target, name, { get: all[name], enumerable: true });
-};
-var __copyProps = (to, from, except, desc) => {
-  if (from && typeof from === "object" || typeof from === "function") {
-    for (let key of __getOwnPropNames(from))
-      if (!__hasOwnProp.call(to, key) && key !== except)
-        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
-  }
-  return to;
-};
-var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(
-  // If the importer is in node compatibility mode or this is not an ESM
-  // file that has been converted to a CommonJS file using a Babel-
-  // compatible transform (i.e. "__esModule" has not been set), then set
-  // "default" to the CommonJS "module.exports" for node compatibility.
-  isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target,
-  mod
-));
-var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+const dns = require("node:dns/promises");
+const https = require("node:https");
+const net = require("node:net");
+const CACHE_TTL_MS = 5 * 60 * 1000;
+const MAX_RESPONSE_BYTES = 64 * 1024;
+const DOH_PROVIDERS = [
+    {host:"cloudflare-dns.com", ip:"1.1.1.1", path:"/dns-query"},
+    {host:"dns.adguard-dns.com", ip:"94.140.14.14", path:"/resolve"},
+    {host:"dns.google", ip:"8.8.8.8", path:"/resolve"},
+];
+const DOH_PROVIDER_PRIORITY = [1, 0, 2];
 
-// ../../../AppData/Local/Temp/opencode/orig-zaiq-src/electron/services/dohResolver.ts
-var dohResolver_exports = {};
-__export(dohResolver_exports, {
-  createFixedLookup: () => createFixedLookup,
-  isIpLiteral: () => isIpLiteral,
-  isPoisonedAddress: () => isPoisonedAddress,
-  resolvePublicAddress: () => resolvePublicAddress,
-  resolveViaDoh: () => resolveViaDoh
-});
-module.exports = __toCommonJS(dohResolver_exports);
-var import_promises = __toESM(require("node:dns/promises"));
-var import_node_https = __toESM(require("node:https"));
-var import_node_net = __toESM(require("node:net"));
-var DOH_HOST = "cloudflare-dns.com";
-var DOH_SERVER_IP = "1.1.1.1";
-var CACHE_TTL_MS = 5 * 60 * 1e3;
-var MAX_RESPONSE_BYTES = 64 * 1024;
-var dohCache = /* @__PURE__ */ new Map();
-function isIpLiteral(hostname) {
-  return import_node_net.default.isIP(hostname) !== 0;
-}
-function isPoisonedAddress(address) {
-  return address === "0.0.0.0" || address === "::" || address === "::1" || address.startsWith("127.") || address.startsWith("::ffff:127.");
+function isIpLiteral(name) { return net.isIP(name) !== 0; }
+function isPoisonedAddress(ip) {
+    return ip === "0.0.0.0" || ip === "::" || ip === "::1" || ip.startsWith("127.") || ip.startsWith("::ffff:127.");
 }
 function createFixedLookup(address, family = 4) {
-  return (_hostname, options, callback) => {
-    if (options.all) callback(null, [{ address, family }]);
-    else callback(null, address, family);
-  };
-}
-function isRecord(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function parseDohAnswers(raw) {
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return [];
-  }
-  if (!isRecord(parsed) || !Array.isArray(parsed["Answer"])) return [];
-  const addresses = [];
-  for (const item of parsed["Answer"]) {
-    if (!isRecord(item)) continue;
-    if (item["type"] !== 1) continue;
-    const data = item["data"];
-    if (typeof data === "string" && import_node_net.default.isIPv4(data) && !addresses.includes(data)) {
-      addresses.push(data);
-    }
-  }
-  return addresses;
-}
-function queryDohOnce(hostname, pinCloudflare, timeoutMs) {
-  return new Promise((resolve, reject) => {
-    const path = `/dns-query?name=${encodeURIComponent(hostname)}&type=A`;
-    const request = import_node_https.default.request(
-      {
-        host: DOH_HOST,
-        servername: DOH_HOST,
-        path,
-        method: "GET",
-        headers: { accept: "application/dns-json" },
-        timeout: timeoutMs,
-        ...pinCloudflare ? { lookup: createFixedLookup(DOH_SERVER_IP, 4) } : {}
-      },
-      (response) => {
-        if ((response.statusCode ?? 0) !== 200) {
-          response.resume();
-          reject(new Error(`DoH HTTP ${response.statusCode ?? 0}`));
-          return;
-        }
-        let body = "";
-        response.setEncoding("utf8");
-        response.on("data", (chunk) => {
-          body += chunk;
-          if (body.length > MAX_RESPONSE_BYTES) {
-            request.destroy(new Error("DoH \u043E\u0442\u0432\u0435\u0442 \u0441\u043B\u0438\u0448\u043A\u043E\u043C \u0431\u043E\u043B\u044C\u0448\u043E\u0439"));
-          }
-        });
-        response.on("end", () => {
-          resolve(parseDohAnswers(body));
-        });
-        response.on("error", reject);
-      }
-    );
-    request.on("timeout", () => {
-      request.destroy(new Error("DoH \u0442\u0430\u0439\u043C\u0430\u0443\u0442"));
-    });
-    request.on("error", reject);
-    request.end();
-  });
-}
-var DOH_PROVIDERS = [
-  { host: "cloudflare-dns.com", ip: "1.1.1.1", path: (name) => `/dns-query?name=${encodeURIComponent(name)}&type=A` },
-  { host: "dns.adguard-dns.com", ip: "94.140.14.14", path: (name) => `/resolve?name=${encodeURIComponent(name)}&type=A` },
-  { host: "dns.google", ip: "8.8.8.8", path: (name) => `/resolve?name=${encodeURIComponent(name)}&type=A` }
-];
-// Порядок доверия: AdGuard DoH (94.140.14.14) не подменяется провайдерами РФ и отдаёт
-// рабочие зарубежные edge-IP; Cloudflare/Google используются только как резерв.
-var DOH_PROVIDER_PRIORITY = [1, 0, 2];
-var tcpCache = /* @__PURE__ */ new Map();
-function queryDohProvider(hostname, provider, timeoutMs) {
-  return new Promise((resolve, reject) => {
-    const request = import_node_https.default.request(
-      {
-        host: provider.host,
-        servername: provider.host,
-        path: provider.path(hostname),
-        method: "GET",
-        headers: { accept: "application/dns-json" },
-        timeout: timeoutMs,
-        lookup: createFixedLookup(provider.ip, 4)
-      },
-      (response) => {
-        if ((response.statusCode ?? 0) !== 200) {
-          response.resume();
-          reject(new Error(`DoH HTTP ${response.statusCode ?? 0}`));
-          return;
-        }
-        let body = "";
-        response.setEncoding("utf8");
-        response.on("data", (chunk) => {
-          body += chunk;
-          if (body.length > MAX_RESPONSE_BYTES) request.destroy(new Error("DoH response too large"));
-        });
-        response.on("end", () => resolve(parseDohAnswers(body)));
-        response.on("error", reject);
-      }
-    );
-    request.on("timeout", () => request.destroy(new Error("DoH timeout")));
-    request.on("error", reject);
-    request.end();
-  });
-}
-function tcpProbe(ip, port, timeoutMs) {
-  return new Promise((resolve) => {
-    const socket = import_node_net.default.connect({ host: ip, port });
-    let done = false;
-    const finish = (ok) => {
-      if (done) return;
-      done = true;
-      socket.destroy();
-      resolve(ok);
+    return (_hostname, options, callback) => {
+        if (options.all) callback(null, [{address, family}]);
+        else callback(null, address, family);
     };
-    socket.setTimeout(timeoutMs, () => finish(false));
-    socket.once("connect", () => finish(true));
-    socket.once("error", () => finish(false));
-  });
 }
-async function reachableIps(addresses, timeoutMs = 1200) {
-  const checks = await Promise.all(addresses.map(async (ip) => {
-    const cached = tcpCache.get(ip);
-    if (cached && Date.now() - cached.at < CACHE_TTL_MS) return { ip, ok: cached.ok };
-    const ok = await tcpProbe(ip, 443, timeoutMs);
-    tcpCache.set(ip, { at: Date.now(), ok });
-    return { ip, ok };
-  }));
-  return checks.filter((row) => row.ok).map((row) => row.ip);
+function queryDohProvider(hostname, provider, timeoutMs, signal) {
+    return new Promise((resolve, reject) => {
+        const request = https.request({
+            host:provider.host, servername:provider.host, lookup:createFixedLookup(provider.ip),
+            path:`${provider.path}?name=${encodeURIComponent(hostname)}&type=A`,
+            method:"GET", headers:{accept:"application/dns-json"},
+            signal:AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+        }, response => {
+            if (response.statusCode !== 200) {
+                response.destroy();
+                return resolve([]);
+            }
+            const chunks = [];
+            let size = 0;
+            response.on("data", chunk => {
+                size += chunk.length;
+                if (size > MAX_RESPONSE_BYTES) request.destroy(Error("DoH response too large"));
+                else chunks.push(chunk);
+            });
+            response.on("error", reject);
+            response.on("end", () => {
+                try {
+                    const records = JSON.parse(Buffer.concat(chunks).toString("utf8")).Answer;
+                    resolve(Array.isArray(records) ? records.filter(item=>item?.type===1).map(item=>item.data) : []);
+                } catch { resolve([]); }
+            });
+        });
+        request.on("error", reject);
+        request.end();
+    });
 }
-async function resolveViaDoh(hostname, timeoutMs = 2500) {
-  const clean = hostname.trim().toLowerCase().replace(/\.$/, "");
-  if (clean.length === 0 || isIpLiteral(clean)) return [];
-  if (!/^[a-z0-9.-]+$/.test(clean)) return [];
-  const cached = dohCache.get(clean);
-  if (cached && Date.now() - cached.at < CACHE_TTL_MS) return [...cached.addresses];
-  const results = await Promise.allSettled(DOH_PROVIDERS.map((provider) => queryDohProvider(clean, provider, timeoutMs)));
-  const providerLists = [];
-  for (const index of DOH_PROVIDER_PRIORITY) {
-    const result = results[index];
-    if (result.status !== "fulfilled") continue;
-    const list = [];
-    for (const ip of result.value) {
-      if (!import_node_net.default.isIPv4(ip)) continue;
-      if (ip === "0.0.0.0" || ip.startsWith("127.") || ip.startsWith("169.254.")) continue;
-      if (!list.includes(ip)) list.push(ip);
+function tcpProbe(ip, timeoutMs, signal) {
+    return new Promise(resolve => {
+        if (signal.aborted) return resolve(false);
+        const socket = net.connect({host:ip, port:443, signal});
+        function finish(ok) {
+            socket.destroy();
+            resolve(ok);
+        }
+        socket.setTimeout(timeoutMs, () => finish(false));
+        socket.once("connect", () => finish(true));
+        socket.once("error", () => finish(false));
+    });
+}
+function remember(cache, key, value) {
+    if (cache.size >= 1024) cache.delete(cache.keys().next().value);
+    cache.set(key, {at:Date.now(), value});
+}
+function recent(cache, key) {
+    const row = cache.get(key);
+    if (row && Date.now()-row.at < CACHE_TTL_MS) return row.value;
+}
+
+// Keep caches separate for application DNS, diagnostics and automatic trials.
+function createResolver(query = queryDohProvider, probe = tcpProbe) {
+    const names = new Map(), ips = new Map();
+    // Several CDN hostnames in one DNS update often point to the same IP.
+    // Only share probes with the same cancellation lifetime.
+    const batches = new WeakMap();
+    async function reachable(ip, signal) {
+        const saved = recent(ips, ip);
+        if (saved !== undefined) return saved;
+        let probes = batches.get(signal);
+        if (!probes) batches.set(signal, probes = new Map());
+        if (probes.has(ip)) return probes.get(ip);
+        const work = probe(ip, 1200, signal);
+        probes.set(ip, work);
+        try {
+            const open = await work;
+            signal.throwIfAborted();
+            remember(ips, ip, open);
+            return open;
+        } finally {
+            probes.delete(ip);
+        }
     }
-    if (list.length > 0) providerLists.push(list);
-  }
-  let addresses = [];
-  if (providerLists.length > 0) {
-    addresses = providerLists[0];
-    for (const list of providerLists) {
-      let reachable = [];
-      try {
-        reachable = await reachableIps(list, 1200);
-      } catch {
-        reachable = [];
-      }
-      if (reachable.length > 0) {
-        addresses = reachable;
-        break;
-      }
-    }
-    dohCache.set(clean, { at: Date.now(), addresses });
-  }
-  return addresses;
+    return async function resolve(hostname, timeoutMs = 2500, signal) {
+        const clean = hostname.trim().toLowerCase().replace(/\.$/, "");
+        if (!/^[a-z0-9.-]+$/.test(clean) || isIpLiteral(clean)) return [];
+        signal?.throwIfAborted();
+        const cached = recent(names, clean);
+        if (cached) return [...cached];
+        const stop = new AbortController();
+        const pending = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
+        // All three requests start together. Consume them in trust order, and
+        // stop waiting for slow backups once a higher-priority answer works.
+        const answers = DOH_PROVIDER_PRIORITY.map(async index => {
+            try { return await query(clean, DOH_PROVIDERS[index], timeoutMs, pending); }
+            catch { return []; }
+        });
+        let fallback;
+        try {
+            for (const answer of answers) {
+                const raw = await answer;
+                pending.throwIfAborted();
+                const list = [...new Set(raw.filter(ip=>typeof ip==="string" && net.isIPv4(ip) &&
+                    !isPoisonedAddress(ip) && !ip.startsWith("169.254.")))];
+                if (!list.length) continue;
+                fallback ??= list;
+                const ok = await Promise.all(list.map(ip => reachable(ip, signal ?? pending)));
+                const available = list.filter((_, i)=>ok[i]);
+                if (available.length) {
+                    fallback = available;
+                    break;
+                }
+            }
+            pending.throwIfAborted();
+            if (!fallback) return [];
+            remember(names, clean, fallback);
+            return [...fallback];
+        } finally {
+            stop.abort();
+        }
+    };
 }
+const resolveViaDoh = createResolver();
 async function resolvePublicAddress(hostname, timeoutMs = 2500) {
-  if (isIpLiteral(hostname)) return null;
-  try {
-    const result = await import_promises.default.lookup(hostname, { family: 4 });
-    if (!isPoisonedAddress(result.address)) return null;
-  } catch {
-  }
-  const addresses = await resolveViaDoh(hostname, timeoutMs);
-  const ipv4 = addresses.find((address) => import_node_net.default.isIPv4(address));
-  return ipv4 ?? null;
+    if (isIpLiteral(hostname)) return null;
+    try {
+        const result = await dns.lookup(hostname, {family:4});
+        if (!isPoisonedAddress(result.address)) return null;
+    } catch { /* Try the configured resolvers. */ }
+    return (await resolveViaDoh(hostname, timeoutMs))[0] ?? null;
 }
-// Annotate the CommonJS export names for ESM import in node:
-0 && (module.exports = {
-  createFixedLookup,
-  isIpLiteral,
-  isPoisonedAddress,
-  resolvePublicAddress,
-  resolveViaDoh
-});
+module.exports = {createFixedLookup, createResolver, isIpLiteral, isPoisonedAddress, resolvePublicAddress, resolveViaDoh};

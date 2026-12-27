@@ -1,4 +1,8 @@
 :root { --accent2:#b49aff; --alpha:1 }
+.check-progress {display:flex;align-items:center;gap:12px;padding:3px 0 10px;font-size:12px;font-variant-numeric:tabular-nums}
+.check-progress progress {min-width:0;flex:1;height:6px;border:0;border-radius:4px;overflow:hidden;accent-color:var(--accent2)}
+.check-progress progress::-webkit-progress-bar {background:var(--soft)}
+.check-progress progress::-webkit-progress-value {background:var(--accent2)}
 .home-editor {display:grid;min-width:0;gap:12px;margin-top:8px;padding:0;border:0}
 .home-editor legend {font-size:17px;font-weight:600;margin-bottom:12px}
 .cover-preview {display:flex;align-items:center;justify-content:space-between;padding:18px 10%;background:linear-gradient(115deg,#16152c,var(--hero,#50377c)) center/cover;border-radius:14px;color:#fff;overflow:hidden}

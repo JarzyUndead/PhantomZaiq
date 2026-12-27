@@ -23,6 +23,7 @@ test.beforeEach(async({page})=>{
     window.logRows=[];
     window.zaiqAPI=new Proxy({}, {get:(_,group)=>new Proxy({}, {get:(_,key)=>
       key==="onUpdate"?fn=>{window.showUpdate=fn;return ()=>delete window.showUpdate}:
+      group==="health"&&key==="onProgress"?fn=>{window.healthProgress=fn;return ()=>delete window.healthProgress}:
       key==="onBatch"?fn=>{window.logBatch=fn;return ()=>delete window.logBatch}:
       key.startsWith("on")?()=>()=>{}:async(arg,second)=>{
       if(key==="updateNotice")return null;
@@ -69,6 +70,7 @@ test.beforeEach(async({page})=>{
       if(group==="autoReaction"&&key==="state")return reaction;
       if(group==="autoReaction"&&key==="configure")return {...reaction,settings:arg,running:arg.enabled};
       if(group==="health"&&key==="checkSite")return {key:arg,status:"ok",latencyMs:32,httpStatus:200};
+      if(group==="health"&&key==="check")return window.fullCheck();
       if(key==="list"&&group==="presets")return {presets:[{id:"1",name:"Base",profiles:[{name:"Base"}]}]};
       if(key==="editor"&&group==="profiles")return {profiles,presets:[{id:"1",name:"Base",profiles:[{name:"Base"}]}]};
       if(group==="lists"){
@@ -104,6 +106,54 @@ test("the release banner shows the packaged version and remembers dismissal",asy
   await page.reload();
   await expect(page.locator(".power-button")).toBeVisible();
   await expect(title).toHaveCount(0);
+});
+test("service check displays finished groups first, then the complete result and duration",async({page})=>{
+  const card=page.locator(".pz-dash-services");
+  await expect(card.getByText("Проверить",{exact:true})).toBeEnabled();
+  await page.evaluate(()=>{
+    window.fullCheck=()=>new Promise(resolve=>{
+      window.healthProgress({completed:2,total:3,categories:[{name:"Discord",passed:2,total:2,latencyMs:94}]});
+      window.completeCheck=()=>{
+        window.healthProgress(null);
+        resolve({durationMs:644,total:3,passed:2,failed:1,results:[
+          {category:"Discord",status:"ok",latencyMs:92},{category:"Discord",status:"ok",latencyMs:96},
+          {category:"YouTube",status:"timeout",latencyMs:null}
+        ]});
+      };
+    });
+  });
+  await card.getByText("Проверить",{exact:true}).click();
+  await expect(card.getByRole("progressbar")).toHaveAttribute("value","2");
+  await expect(card.getByRole("progressbar")).toHaveAttribute("max","3");
+  await expect(card.getByText("Проверка…")).toBeDisabled();
+  await expect(card).toContainText("94 мс");
+  await expect(card).not.toContainText("YouTube");
+  await page.evaluate(()=>window.completeCheck());
+  await expect(card.getByRole("progressbar")).toHaveCount(0);
+  await expect(card).toContainText("644 мс");
+  await expect(card).toContainText("YouTube");
+  await expect(card.locator(".service-dot.bad")).toHaveCount(1);
+  await expect(card.getByText("Проверить",{exact:true})).toBeEnabled();
+});
+test("automatic checks release the service progress indicator on cancellation and navigation",async({page})=>{
+  await expect(page.locator(".power-button")).toBeEnabled();
+  const card=page.locator(".pz-dash-services");
+  await page.evaluate(()=>window.healthProgress({completed:0,total:63,categories:[]}));
+  await expect(card.getByRole("progressbar")).toBeVisible();
+  await page.evaluate(()=>window.healthProgress(null));
+  await expect(card.getByText("Проверить",{exact:true})).toBeEnabled();
+  await page.getByRole("button",{name:"Профили",exact:true}).click();
+  await expect(card).toHaveCount(0);
+  expect(await page.evaluate(()=>!!window.healthProgress)).toBe(false);
+});
+test("an interrupted check is not reported as an error or as zero reachable services",async({page})=>{
+  const card=page.locator(".pz-dash-services");
+  await page.evaluate(()=>{window.fullCheck=async()=>null});
+  await card.getByText("Проверить",{exact:true}).click();
+  await expect(page.getByText("Проверка отменена: состояние изменилось").filter({visible:true})).toHaveCount(1);
+  await expect(card.getByText("Проверить",{exact:true})).toBeEnabled();
+  await expect(page.getByText("Не удалось выполнить действие")).toHaveCount(0);
+  await expect(page.getByText("Доступно: 0/0")).toHaveCount(0);
 });
 test("release notification opens the release only on click; automatic checks are optional",async({page})=>{
   const url="https://github.com/JarzyUndead/PhantomZaiq/releases/tag/v3.2.0";

@@ -2,7 +2,7 @@ import {memo,useCallback,useEffect,useRef,useState} from "react";
 import {t} from "./language";
 import {ChevronDown,Music2,Power,RefreshCw,RotateCw} from "lucide-react";
 import {History,Integrations,useEngine,useNotices} from "pz-legacy";
-import {api,type Category,type Info,type Point,type Prefs,type TikTokState} from "./api";
+import {api,type Category,type CheckProgress,type Info,type Point,type Prefs,type TikTokState} from "./api";
 import {ServicesModal} from "./ServiceVisibility";
 import {categoriesFromTargets,type ServiceCategoryVisual} from "./services";
 
@@ -34,6 +34,8 @@ export default function Dashboard({onNavigate,paused,mini,prefs}:{onNavigate:(id
   const notices=useNotices();
   const [points,setPoints]=useState<Point[]>([]),[info,setInfo]=useState<Info>(),[checking,setChecking]=useState(false);
   const [manual,setManual]=useState<Category[]>();
+  const [progress,setProgress]=useState<CheckProgress|null>(null);
+  const [duration,setDuration]=useState<number>();
   const [count,setCount]=useState(0);
   const [disabled,setDisabled]=useState<string[]>([]);
   const [categories,setCategories]=useState<ServiceCategoryVisual[]>(()=>categoriesFromTargets([]));
@@ -55,7 +57,8 @@ export default function Dashboard({onNavigate,paused,mini,prefs}:{onNavigate:(id
         if(mounted&&request===revision){setPoints(rows.recent);setCount(rows.count)}
       }).catch(fail);
     };
-    const off=api.history.onPoint(()=>{refresh();setManual(undefined)});
+    const off=api.history.onPoint(()=>{refresh();setManual(undefined);setDuration(undefined)});
+    const offProgress=api.health.onProgress(setProgress);
     let settingsChanged=false, proxyChanged=false;
     const offSettings=api.settings.onChange(s=>{
       settingsChanged=true;
@@ -72,7 +75,7 @@ export default function Dashboard({onNavigate,paused,mini,prefs}:{onNavigate:(id
     api.settings.get().then(s=>{if(mounted&&!settingsChanged)setDisabled(Array.isArray(s?.disabledCategories)?s.disabledCategories:[])}).catch(fail);
     api.tiktok.state().then(s=>{if(mounted&&!proxyChanged&&s&&typeof s==="object")setTiktok(s)}).catch(fail);
     engine.reloadProfiles().catch(fail);
-    return ()=>{mounted=false;off();offSettings();offTikTok();document.removeEventListener("visibilitychange",refresh)};
+    return ()=>{mounted=false;off();offProgress();offSettings();offTikTok();document.removeEventListener("visibilitychange",refresh)};
   },[]);
   async function updateServices(next:string[]){
     if(servicesBusy)return;
@@ -98,6 +101,10 @@ export default function Dashboard({onNavigate,paused,mini,prefs}:{onNavigate:(id
     setChecking(true);
     try {
       const report=await api.health.check({timeoutMs:settings?.healthTimeoutMs||4000});
+      if(!report){
+        notices.push("info",t("Проверка отменена: состояние изменилось","Check cancelled because the state changed"));
+        return;
+      }
       const groups=new Map<string,Category & {ms:number[]}>();
       for(const row of report.results){
         const c=groups.get(row.category)??{name:row.category,total:0,passed:0,ms:[] as number[]};
@@ -109,10 +116,12 @@ export default function Dashboard({onNavigate,paused,mini,prefs}:{onNavigate:(id
         groups.set(row.category,c);
       }
       setManual([...groups.values()].map(c=>({...c,latencyMs:c.ms.length?Math.round(c.ms.reduce((s,n)=>s+n,0)/c.ms.length):null})));
+      setDuration(report.durationMs);
       notices.push(report.passed===report.total?"success":"warning",`${t("Доступно","Reachable")}: ${report.passed}/${report.total}`);
     }catch(e){fail(e)}finally{setChecking(false)}
   }
-  const last=points.at(-1), allServices=manual??last?.categories??[];
+  const last=points.at(-1), allServices=progress?.categories??manual??last?.categories??[];
+  const testing=checking||!!progress;
   const services=allServices.filter(c=>!disabled.includes(c.name.toLowerCase()));
   const time=last?new Date(last.at).toLocaleTimeString("ru-RU"):"";
   const state=status?.state??"loading";
@@ -190,15 +199,17 @@ export default function Dashboard({onNavigate,paused,mini,prefs}:{onNavigate:(id
       <section key={key} className="rounded-2xl pz-dash-services">
         <header><h2>{t("Сервисы","Services")}</h2><div className="pz-btn-row">
           <button className="svc-tune" type="button" disabled={wait||checking||(active&&paused)} onClick={()=>setServicesOpen(true)}>{t("Настроить","Configure")}</button>
-          <button disabled={checking||paused||servicesBusy} onClick={check}><RefreshCw size={14} className={checking?"animate-spin":""}/>{checking?t("Проверка…","Checking…"):t("Проверить","Check")}</button>
+          <button disabled={testing||paused||wait} onClick={check}><RefreshCw size={14} className={testing?"animate-spin":""}/>{testing?t("Проверка…","Checking…"):t("Проверить","Check")}</button>
         </div></header>
-        {!services.length?<p>{t("Нажмите «Проверить», чтобы узнать доступность сервисов.","Press Check to test service availability.")}</p>:<div className="flex">
+        {progress&&<div className="check-progress"><progress aria-label={t("Проверено адресов","Addresses checked")} value={progress.completed} max={progress.total||1}/><span>{progress.completed}/{progress.total}</span></div>}
+        {!services.length?<p>{testing?t("Ожидаем ответы…","Waiting for responses…"):t("Нажмите «Проверить», чтобы узнать доступность сервисов.","Press Check to test service availability.")}</p>:<div className="flex">
           {services.map(c=><span key={c.name} className="inline-flex items-center" title={`${c.passed}/${c.total}`}>
             <i className={`service-dot ${c.passed===c.total?"good":c.passed?"partial":"bad"}`}/>{c.name}
             <span className="tabular-nums text-slate-500">{c.latencyMs!=null?`${c.latencyMs} ${t("мс","ms")}`:`${c.passed}/${c.total}`}</span>
           </span>)}
         </div>}
-        {last&&!manual&&<p>{t("Последний замер","Last check")}: {time}</p>}
+        {!testing&&last&&!manual&&<p>{t("Последний замер","Last check")}: {time}</p>}
+        {!testing&&manual&&duration!=null&&<p>{t("Время проверки","Check duration")}: {duration} {t("мс","ms")}</p>}
       </section>:
       <Integrations key={key} onNavigate={onNavigate}/>)}
     </div>}

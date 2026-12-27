@@ -73,6 +73,7 @@ export default function Settings({paused}:{paused:boolean}){
         <button className="pz-btn primary" disabled={busy||!reactionChanged}>{t("Применить","Apply")}</button>
         <button type="button" className="pz-btn" disabled={busy||paused||reactionChanged} onClick={()=>run(async()=>{
           const result=await api.autoReaction.checkNow();setState(await api.autoReaction.state());
+          if(!result)return t("Проверка отменена: состояние изменилось","Check cancelled because the state changed");
           return `${t("Доступно","Reachable")}: ${result.passed}/${result.total}`;
         })}>{t("Проверить сейчас","Check now")}</button>
       </div>

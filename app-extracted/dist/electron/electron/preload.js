@@ -16,6 +16,13 @@ async function invoke(channel, ...args) {
     const result = await electron_1.ipcRenderer.invoke(channel, ...args);
     return result;
 }
+async function checkReport(channel, ...args) {
+    const report = await invoke(channel, ...args);
+    // The fallback UI predates cancellation and always expects a complete report.
+    if (report === null && new URLSearchParams(location.search).has("classic"))
+        throw Error("Проверка отменена: состояние изменилось");
+    return report;
+}
 function subscribe(channel, callback) {
     const listener = (_event, payload) => {
         callback(payload);
@@ -113,7 +120,7 @@ const api = {
     process: {
         start: (profileId) => invoke(ipcChannels_1.IpcChannels.processStart, profileId),
         stop: () => invoke(ipcChannels_1.IpcChannels.processStop),
-        status: () => invoke(ipcChannels_1.IpcChannels.processStatus),
+        status: (waitForDriver) => invoke(ipcChannels_1.IpcChannels.processStatus, waitForDriver === true),
         cleanup: () => invoke(ipcChannels_1.IpcChannels.processCleanup),
         onStatus: (callback) => subscribe(ipcChannels_1.IpcChannels.processStatusEvent, callback),
     },
@@ -148,7 +155,8 @@ const api = {
         add: (id, content, options) => invoke(ipcChannels_1.IpcChannels.listsAdd, id, content, options),
     },
     health: {
-        check: (options) => invoke(ipcChannels_1.IpcChannels.healthCheck, options),
+        onProgress: callback => subscribe("health:progress", callback),
+        check: (options) => checkReport(ipcChannels_1.IpcChannels.healthCheck, options),
         checkSite: (host, timeoutMs) => invoke(ipcChannels_1.IpcChannels.healthCheckSite, host, timeoutMs),
     },
     history: {
@@ -165,7 +173,7 @@ const api = {
     autoReaction: {
         state: () => invoke(ipcChannels_1.IpcChannels.autoReactionState),
         configure: (patch) => invoke(ipcChannels_1.IpcChannels.autoReactionConfigure, patch),
-        checkNow: () => invoke(ipcChannels_1.IpcChannels.autoReactionCheckNow),
+        checkNow: () => checkReport(ipcChannels_1.IpcChannels.autoReactionCheckNow),
         onAction: (callback) => subscribe(ipcChannels_1.IpcChannels.autoReactionEvent, callback),
     },
     router: {

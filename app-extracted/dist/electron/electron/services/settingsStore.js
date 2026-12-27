@@ -36,11 +36,13 @@ class SettingsStore {
         this.filePath = node_path_1.default.join(options.projectRoot, "core", "settings.json");
     }
     async load() {
+        this.savedPrimary = false;
         for (const file of [this.filePath,this.filePath+".last-good"]) {
             try {
                 const raw=JSON.parse(await (0,promises_1.readFile)(file,"utf8"));
                 if (!isRecord(raw))continue;
                 this.settings=normalizeSettings(raw);
+                this.savedPrimary = file === this.filePath;
                 break;
             } catch { /* use last known settings */ }
         }
@@ -53,7 +55,12 @@ class SettingsStore {
     save(patch) {
         const write = this.pending.then(async () => {
             const next = mergePatch(this.settings, patch);
+            // Re-selecting the active profile must not overwrite the last-good
+            // backup. Still repair a missing or previously damaged settings file.
+            if (this.savedPrimary && Object.keys(patch).length === 1 && patch.presetId === this.settings.presetId &&
+                (0, node_fs_1.existsSync)(this.filePath)) return this.get();
             await this.persist(next);
+            this.savedPrimary = true;
             this.settings = next;
             return this.get();
         });

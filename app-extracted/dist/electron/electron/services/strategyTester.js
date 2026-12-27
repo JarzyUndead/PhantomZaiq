@@ -76,11 +76,7 @@ function serviceScores(report) {
   }
   return services;
 }
-function sleep(ms) {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
+const {setTimeout: sleep} = require("node:timers/promises");
 function mergeReports(first, second) {
   const results = [...first.results, ...second.results];
   const passed = results.filter((result) => result.status === "ok").length;
@@ -131,21 +127,25 @@ var StrategyTester = class {
   cancel({stopEngine = false} = {}) {
     this.cancelRequested = true;
     if (stopEngine) this.skipRestore = true;
+    this.controller?.abort();
   }
   async run(profileIds, options = {}) {
     if (this.running) throw new Error("\u0410\u0432\u0442\u043E\u043F\u043E\u0434\u0431\u043E\u0440 \u0443\u0436\u0435 \u0432\u044B\u043F\u043E\u043B\u043D\u044F\u0435\u0442\u0441\u044F");
     // Reserve the comparison before the first await. Two IPC calls can arrive together.
     this.running = true;
     this.cancelRequested = false;
+    this.controller = new AbortController();
     this.skipRestore = false;
     try {
       return await this.runExclusive(profileIds, options);
     } finally {
+      this.controller = undefined;
       this.running = false;
       this.deps.processManager.emitStatus();
     }
   }
   async runExclusive(profileIds, options) {
+    const {signal} = this.controller;
     const all = await this.deps.profiles.list();
     const wanted = profileIds && profileIds.length > 0 ? new Set(profileIds) : null;
     const candidates = wanted ? all.filter((profile) => wanted.has(profile.id)) : all.filter((profile) => profile.builtin);
@@ -165,7 +165,7 @@ var StrategyTester = class {
     const stage1Keys = requestedKeys ? [] : FAST_STAGE_KEYS.filter((key) => selectedKeys.has(key));
     const targetsConfig = { ...allTargetsConfig, targets };
     const stage1Set = new Set(stage1Keys);
-    const initial = await this.deps.processManager.getStatus();
+    const initial = await this.deps.processManager.getStatus(false);
     if (initial.state === "starting" || initial.state === "stopping")
       throw new Error("Дождитесь завершения запуска или остановки движка");
     const startedAt = (/* @__PURE__ */ new Date()).toISOString();
@@ -197,7 +197,7 @@ var StrategyTester = class {
           const launched = await this.deps.processManager.start(profile.id);
           if (launched.state !== "running")
             throw new Error(launched.error || "Движок не запустился");
-          if (!this.cancelRequested) await sleep(settleMs);
+          if (!this.cancelRequested) await sleep(settleMs, undefined, {signal});
           let report = null;
           if (!this.cancelRequested) {
             const active = this.deps.processManager.currentStatus?.() ?? launched;
@@ -207,14 +207,14 @@ var StrategyTester = class {
               const stage1Targets = targets.filter((target) => stage1Set.has(target.key));
               const stage1Report = await this.deps.healthCheck.check(
                 { ...targetsConfig, targets: stage1Targets },
-                { timeoutMs: Math.min(timeoutMs, FAST_STAGE_TIMEOUT_MS), concurrency: stage1Targets.length, fresh:true }
+                { timeoutMs: Math.min(timeoutMs, FAST_STAGE_TIMEOUT_MS), concurrency: stage1Targets.length, fresh:true, signal }
               );
               if (!this.cancelRequested && stage1Report.passed >= Math.min(stage1Targets.length, FAST_STAGE_MIN_PASSED)) {
                 const stage2Targets = targets.filter((target) => !stage1Set.has(target.key));
                 if (stage2Targets.length > 0) {
                   const stage2Report = await this.deps.healthCheck.check(
                     { ...targetsConfig, targets: stage2Targets },
-                    { timeoutMs, concurrency: FAST_CONCURRENCY, failFast: STAGE2_FAIL_FAST, fresh:true }
+                    { timeoutMs, concurrency: FAST_CONCURRENCY, failFast: STAGE2_FAIL_FAST, fresh:true, signal }
                   );
                   report = mergeReports(stage1Report, stage2Report);
                 } else {
@@ -229,8 +229,9 @@ var StrategyTester = class {
               }
             } else {
               report = await this.deps.healthCheck.check(targetsConfig, {
-                  timeoutMs,
-                  fresh:true,
+                timeoutMs,
+                fresh:true,
+                signal,
                 concurrency: FAST_CONCURRENCY,
                 failFast: STAGE2_FAIL_FAST
               });
@@ -265,6 +266,7 @@ var StrategyTester = class {
             `\u0410\u0432\u0442\u043E\u043F\u043E\u0434\u0431\u043E\u0440: ${profile.name} \u2014 ${result.score}% (${result.passed}/${result.total}), ${(result.durationMs / 1e3).toFixed(1)} \u0441`
           );
         } catch (error) {
+          if (this.cancelRequested && error?.name === "AbortError") break;
           const result = {
             profileId: profile.id,
             profileName: profile.name,

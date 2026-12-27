@@ -31,6 +31,7 @@ export type ReactionState={settings:Reaction;running:boolean;lastCheckAt:string|
 export type LogEntry={id:number;timestamp:string;level:string;stream:string;message:string};
 export type Check={category:string;key:string;status:string;latencyMs:number|null;httpStatus:number|null;error?:string};
 export type Report={passed:number;failed:number;total:number;durationMs:number;results:Check[]};
+export type CheckProgress={completed:number;total:number;categories:Category[]};
 type Off = ()=>void;
 export type ListInfo={id:string;title:string;description:string;editable:boolean;fileName:string;userFileName:string|null;userExists:boolean;entries:number;userEntries:number;exists:boolean};
 export type ListData={info:ListInfo;text:string;userText:string};
@@ -50,8 +51,8 @@ type API = {
     createShortcut:()=>Promise<{exists:boolean;path:string}>;
     openFolder:(folder:"lists"|"engine"|"project")=>Promise<void>;release:()=>Promise<Release>;openExternal:(url:string)=>Promise<void>};
   settings:{get:()=>Promise<SettingsData>;save:(patch:Partial<SettingsData>)=>Promise<SettingsData>;onChange:(fn:(data:SettingsData)=>void)=>Off};
-  autoReaction:{onAction:(fn:(message:string)=>void)=>Off;state:()=>Promise<ReactionState>;configure:(patch:Reaction)=>Promise<ReactionState>;checkNow:()=>Promise<Report>};
-  process:{status:()=>Promise<EngineStatus>;cleanup:()=>Promise<{actions:string[];status:EngineStatus}>;onStatus:(fn:(status:EngineStatus)=>void)=>Off};
+  autoReaction:{onAction:(fn:(message:string)=>void)=>Off;state:()=>Promise<ReactionState>;configure:(patch:Reaction)=>Promise<ReactionState>;checkNow:()=>Promise<Report|null>};
+  process:{status:(waitForDriver?:boolean)=>Promise<EngineStatus>;cleanup:()=>Promise<{actions:string[];status:EngineStatus}>;onStatus:(fn:(status:EngineStatus)=>void)=>Off};
   targets:{list:()=>Promise<{targets:ServiceTarget[]}>};
   logs:{list:(limit:number)=>Promise<{entries:LogEntry[]}>;clear:()=>Promise<void>;onEntry:(fn:(row:LogEntry)=>void)=>Off;
     onBatch:(fn:(rows:LogEntry[])=>void)=>Off};
@@ -68,7 +69,8 @@ type API = {
     saveUser:(id:string,text:string)=>Promise<{warnings:string[]}>;
     add:(id:string,text:string,options:{clear:boolean})=>Promise<{added:number;duplicates:number;invalid:number;cleared:number;invalidEntries:string[]}>};
   history:{list(view:"dashboard"):Promise<{count:number;recent:Point[]}>;list(view:"network"):Promise<Period[]>;clear:()=>Promise<void>;onPoint:(fn:(p:Point)=>void)=>Off};
-  health:{check:(options:{timeoutMs:number})=>Promise<Report>;checkSite:(host:string,timeout:number)=>Promise<Check>};
+  health:{check:(options:{timeoutMs:number})=>Promise<Report|null>;checkSite:(host:string,timeout:number)=>Promise<Check>;
+    onProgress:(fn:(progress:CheckProgress|null)=>void)=>Off};
   desktop:{
     get:()=>Promise<Prefs>;save:(patch:Partial<Prefs>)=>Promise<Prefs>;
     sample:()=>Promise<Sample>;memory:()=>Promise<MemorySample>;ping:()=>Promise<number>;mini:(enabled:boolean)=>Promise<void>;

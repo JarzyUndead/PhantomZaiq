@@ -9,7 +9,7 @@ const node_fs_1 = require("node:fs");
 const node_path_1 = __importDefault(require("node:path"));
 const node_util_1 = require("node:util");
 const serviceRouting_1 = require("./serviceRouting");
-const { localPids } = require("./localProcesses");
+const { findLocalProcesses } = require("./localProcesses");
 const { writeSiteLists } = require("./adaptiveRules");
 const execFileAsync = (0, node_util_1.promisify)(node_child_process_1.execFile);
 const LOG_LIMIT = 2000;
@@ -38,12 +38,15 @@ const LIST_ARG_PATTERN = /^--(?:hostlist|hostlist-auto|hostlist-exclude|ipset|ip
 /** Файлы списков, которые движок не сможет зарегистрировать (нет файла или он пустой). */
 function findBrokenListFiles(args) {
     const broken = new Set();
+    const checked = new Set();
     for (const arg of args) {
         const file = LIST_ARG_PATTERN.exec(arg)?.[1];
-        if (!file)
+        if (!file || checked.has(file))
             continue;
+        checked.add(file);
         try {
-            if (!(0, node_fs_1.existsSync)(file) || (0, node_fs_1.statSync)(file).size === 0)
+            const stat = (0, node_fs_1.statSync)(file);
+            if (!stat.isFile() || stat.size === 0)
                 broken.add(node_path_1.default.basename(file));
         }
         catch {
@@ -108,6 +111,7 @@ class ProcessManager {
         this.getSettings = options.getSettings ?? null;
         this.getDisabledCategories = options.getDisabledCategories ?? null;
         this.getAutoRules = options.getAutoRules;
+        this.imagesAbsent = options.imagesAbsent;
         this.onBeforeStart = options.onBeforeStart ?? null;
         this.onAfterStop = options.onAfterStop ?? null;
         this.stealthActive = false;
@@ -130,7 +134,7 @@ class ProcessManager {
             this.appendLog("warn", "system", `Не удалось выполнить подготовку перед запуском: ${error instanceof Error ? error.message : String(error)}`);
         }
     }
-    async runAfterStop() {
+    async runAfterStop(restarting = false) {
         if (!this.child && this.clearSiteLists) {
             this.clearSiteLists();
             this.clearSiteLists = undefined;
@@ -138,7 +142,7 @@ class ProcessManager {
         if (this.holdCleanup || !this.onAfterStop)
             return;
         try {
-            await this.onAfterStop();
+            await this.onAfterStop(restarting);
         }
         catch (error) {
             this.appendLog("warn", "system", `Не удалось выполнить очистку после остановки: ${error instanceof Error ? error.message : String(error)}`);
@@ -168,8 +172,10 @@ class ProcessManager {
     currentStatus() {
         return this.snapshot();
     }
-    async getStatus() {
-        await this.refreshDriver();
+    async getStatus(waitForDriver = true) {
+        // The dashboard only needs the engine state and local files. The
+        // diagnostics screen can explicitly wait for a fresh service query.
+        if (waitForDriver) await this.refreshDriver();
         return this.snapshot();
     }
     async start(profileId, trial) {
@@ -209,7 +215,7 @@ class ProcessManager {
         // Останавливаем предыдущий экземпляр, чтобы не было дублей.
         if (signal.aborted) return this.snapshot();
         if (this.child)
-            await this.stopNow();
+            await this.stopNow(true);
         if (signal.aborted) return this.snapshot();
         this.lastError = null;
         this.setState("starting");
@@ -221,6 +227,7 @@ class ProcessManager {
                 : "Не найден модуль сетевого движка. Проверьте установку PhantomZaiq.";
             this.setState("error");
             this.appendLog("error", "system", this.lastError);
+            await this.runAfterStop();
             return this.snapshot();
         }
         this.stealthActive = stealth;
@@ -325,7 +332,7 @@ class ProcessManager {
         this.startedAt = Date.now();
         this.setState("running");
         if (!this.holdCleanup)
-            await this.refreshDriver();
+            void this.refreshDriver();
         return this.snapshot();
     }
     stop() {
@@ -343,7 +350,7 @@ class ProcessManager {
         this.setHoldCleanup(false);
         return this.stop();
     }
-    async stopNow() {
+    async stopNow(restarting = false) {
         const child = this.child;
         if (!child) {
             this.startedAt = null;
@@ -376,7 +383,7 @@ class ProcessManager {
         this.lastError = null;
         await this.stopWinDivertService();
         this.setState("stopped");
-        await this.runAfterStop();
+        await this.runAfterStop(restarting);
         return this.snapshot();
     }
     /** Останавливает службы драйвера (WinDivert / NetFltr01), чтобы файлы драйвера не оставались занятыми. */
@@ -524,43 +531,34 @@ class ProcessManager {
         if (this.state === state)
             return;
         this.state = state;
+        this.driverQuery = undefined;
         this.onStatus(this.snapshot());
     }
-    async refreshDriver() {
+    refreshDriver() {
+        if (this.driverQuery) return this.driverQuery;
         const hasOriginal = (0, node_fs_1.existsSync)(node_path_1.default.join(this.binDir, "WinDivert64.sys"))
             && (0, node_fs_1.existsSync)(node_path_1.default.join(this.binDir, "WinDivert.dll"));
         const stealthAvailable = (0, node_fs_1.existsSync)(node_path_1.default.join(this.binDir, "NetFltr0164.sys"))
             && (0, node_fs_1.existsSync)(node_path_1.default.join(this.binDir, "NetFltr01.dll"))
             && (0, node_fs_1.existsSync)(node_path_1.default.join(this.binDir, STEALTH_ENGINE));
         const filePresent = hasOriginal || stealthAvailable;
-        let found = false;
-        let running = false;
-        for (const name of DRIVER_SERVICES) {
-            const service = await queryService(name);
-            if (service.found)
-                found = true;
-            if (service.running)
-                running = true;
-        }
-        let serviceState;
-        if (!found)
-            serviceState = "absent";
-        else if (running)
-            serviceState = "running";
-        else
-            serviceState = "stopped";
-        const next = { filePresent, serviceState, stealthAvailable };
-        if (next.filePresent !== this.driver.filePresent || next.serviceState !== this.driver.serviceState || next.stealthAvailable !== this.driver.stealthAvailable) {
-            this.driver = next;
-            this.onStatus(this.snapshot());
-        }
-        else {
-            this.driver = next;
-        }
+        const previous = this.driver;
+        this.driver = {...previous, filePresent, stealthAvailable};
+        const query = Promise.all(DRIVER_SERVICES.map(queryService)).then(rows => {
+            if (this.driverQuery !== query) return;
+            const serviceState = rows.some(row => row.running) ? "running"
+                : rows.some(row => row.found) ? "stopped" : "absent";
+            this.driver = { filePresent, serviceState, stealthAvailable };
+            if (filePresent !== previous.filePresent || serviceState !== previous.serviceState ||
+                stealthAvailable !== previous.stealthAvailable) this.onStatus(this.snapshot());
+        }).finally(() => {
+            if (this.driverQuery === query) this.driverQuery = undefined;
+        });
+        this.driverQuery = query;
+        return query;
     }
     async findEnginePids() {
-        const matches = await Promise.all(ENGINE_IMAGES.map(image => localPids(node_path_1.default.join(this.binDir, image))));
-        return [...new Set(matches.flat())];
+        return findLocalProcesses(this.binDir, ENGINE_IMAGES, this.imagesAbsent);
     }
     async killPid(pid) {
         if (process.platform !== "win32" || pid <= 0)

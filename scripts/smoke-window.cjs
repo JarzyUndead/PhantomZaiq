@@ -5,8 +5,12 @@ const path=require("node:path"),fs=require("node:fs"),os=require("node:os");
 const assert=require("node:assert/strict");
 assert(!app.isPackaged);
 if(process.argv.includes("--software"))app.disableHardwareAcceleration();
-const root=path.resolve(__dirname,"..");
 const benchmark=process.argv.includes("--benchmark");
+const speed=process.argv.includes("--speed");
+const reference=speed&&process.argv.find(arg=>arg.startsWith("--reference="));
+const root=reference?path.resolve(reference.slice("--reference=".length)):path.resolve(__dirname,"..");
+const testDns=speed&&process.argv.includes("--mock-dns");
+const profile=process.argv.includes("--vector")?"vector":"auto";
 const archive=process.argv.includes("--source")?path.join(root,"app-extracted"):path.join(root,"build","app.asar");
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),"pz-window-"));
 const service=name=>require(path.join(archive,"dist/electron/electron/services",name));
@@ -66,7 +70,8 @@ async function test(){
   fs.mkdirSync(path.join(temp,"core"));
   if(process.argv.includes("--history"))require("./benchmark.cjs").seedHistory(path.join(temp,"core/history.json"));
   fs.writeFileSync(path.join(temp,"portable.flag"),"");
-  fs.writeFileSync(path.join(temp,"core/settings.json"),JSON.stringify({autoStart:false,autoStartEngine:false}));
+  fs.writeFileSync(path.join(temp,"core/settings.json"),JSON.stringify({autoStart:false,autoStartEngine:false,
+    ...(speed?{presetId:profile,dnsBypass:testDns}:{})}));
   Object.defineProperty(app,"isPackaged",{value:true});
   Object.defineProperty(process,"resourcesPath",{value:temp});
   app.getAppPath=()=>archive;
@@ -75,12 +80,60 @@ async function test(){
   globalShortcut.register=()=>false;
   const pm=service("processManager").ProcessManager.prototype;
   let manager;
-  pm.getStatus=async function(){manager=this;return this.currentStatus()};
-  pm.start=()=>assert.fail("Engine must stay stopped");
   service("autoBypass").AutoBypass.prototype.start=()=>{};
   const dns=service("dnsBypass").DnsBypass.prototype;
-  dns.restore=async()=>{};
-  dns.apply=()=>assert.fail("Unexpected system DNS change");
+  let probes=0, children=0, reads=0, installs=0;
+  if(speed){
+    // Measure real renderer, IPC, configuration and read-only Windows queries.
+    // There is no engine binary here; only the spawn event is simulated.
+    const cp=require("node:child_process"), spawn=cp.spawn;
+    const executable=path.join(temp,"runtime/bin/zaiq-engine.exe");
+    fs.mkdirSync(path.dirname(executable));
+    fs.writeFileSync(executable,"");
+    cp.spawn=function(file,...args){
+      if(file!==executable)return spawn.call(this,file,...args);
+      const child=Object.assign(new (require("node:events").EventEmitter)(),{pid:++children,exitCode:null});
+      child.kill=()=>{child.exitCode=0;child.emit("exit",0)};
+      queueMicrotask(()=>child.emit("spawn"));
+      return child;
+    };
+    pm.stopWinDivertService=async()=>{};
+    pm.killPid=()=>assert.fail("unexpected process termination");
+    const restore=dns.restore;
+    const hosts=path.join(temp,"hosts");
+    fs.writeFileSync(hosts,"# sandbox");
+    const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+    const resolved=new Set();
+    dns.restore=function(){
+      this.systemDns=false;
+      this.hostsPath=hosts;
+      this.resolveDoh=async name=>{
+        if(!resolved.has(name))await wait(50);
+        resolved.add(name);
+        return ["192.0.2.1"];
+      };
+      return restore.call(this);
+    };
+    dns.removeNrpt=async()=>{
+      reads++;
+      await require("node:util").promisify(cp.execFile)("powershell.exe",[
+        "-NoProfile","-NonInteractive","-Command","Get-DnsClientNrptRule -ErrorAction Stop | Out-Null"
+      ],{windowsHide:true,timeout:6000});
+      return false;
+    };
+    dns.applyNrpt=async()=>{installs++;assert(testDns);await wait(300);return true};
+    dns.flushDns=async()=>{};
+    service("healthCheck").HealthCheck.prototype.checkTarget=async target=>{
+      probes++;
+      await wait(100);
+      return {...target,status:"ok",latencyMs:100};
+    };
+  }else{
+    pm.getStatus=async function(){manager=this;return this.currentStatus()};
+    pm.start=()=>assert.fail("Engine must stay stopped");
+    dns.restore=async()=>{};
+    dns.apply=()=>assert.fail("Unexpected system DNS change");
+  }
   service("tiktokBypass").TikTokBypass.prototype.enable=()=>assert.fail("Unexpected proxy startup");
   const tg=service("tgwsProxyManager").TgWsProxyManager.prototype;
   tg.autoStart=tg.shutdown=async()=>{};
@@ -126,6 +179,7 @@ async function test(){
     fs.writeFileSync(path.join(dir,"desktop-v2.json"),JSON.stringify({startInTray:trayStart,softwareRendering}));
     if(process.argv.includes("--recovery"))fs.writeFileSync(path.join(dir,"session-v2"),"test");
   }
+  const began=performance.now();
   const start=()=>require(path.join(archive,"dist/electron/electron/main.js"));
   if(process.argv.includes("--memory"))traceMemory();
   let first;
@@ -136,6 +190,13 @@ async function test(){
     const entered=performance.now();
     start();
     await initialized;
+    if(speed){
+      assert.equal(BrowserWindow.getAllWindows().length,0);
+      console.log("TIMINGS",JSON.stringify({version:app.getVersion(),tray:Math.round(performance.now()-entered)}));
+      clearTimeout(deadline);
+      app.quit();
+      return;
+    }
     if(benchmark)console.log("Main to tray (ms)",Math.round(performance.now()-entered));
     else console.log("Tray ready (ms)",Math.round(process.uptime()*1000));
     console.log("Tray startup",await measure());
@@ -152,6 +213,74 @@ async function test(){
   if(!trayStart||process.argv.includes("--recovery"))console.log("Dashboard ready (ms)",Math.round(process.uptime()*1000));
   assert.equal((await first.webContents.executeJavaScript("window.zaiqAPI.desktop.outages()")).mode,"off");
   assert.equal(app.getPath("userData"),path.join(temp,"portable-data"));
+  if(speed){
+    const js=code=>first.webContents.executeJavaScript(code);
+    await js(`new Promise(done=>{
+      const ready=()=>document.querySelector(".power-button:enabled")?done(true):requestAnimationFrame(ready);
+      ready();
+    })`);
+    const elapsed=from=>Math.round(performance.now()-from);
+    const result={version:app.getVersion(),testDns,profile,dashboard:elapsed(began)};
+    const next=profile==="auto"?"vector":"auto";
+    for (const stage of ["first","repeat"]){
+      const before=performance.now();
+      const state=await js(`window.zaiqAPI.process.start("${profile}")`);
+      assert.equal(state.state,"running");
+      assert.equal(state.profileId,profile);
+      result[stage]=elapsed(before);
+      if(stage==="first"){
+        result.fromLaunch=elapsed(began);
+        const run=await js(`(async()=>{
+          const api=window.zaiqAPI;
+          const before=performance.now();
+          let partial=null;
+          const off=api.health.onProgress?.(p=>{
+            if(partial===null&&p?.categories.length)partial=Math.round(performance.now()-before);
+          });
+          const report=await api.health.check({timeoutMs:4000});
+          off?.();
+          return {partial,check:report.durationMs,passed:report.passed};
+        })()`);
+        Object.assign(result,run);
+        assert.equal(result.passed,63);
+        assert.equal(probes,63);
+        const switching=performance.now();
+        assert.equal((await js(`window.zaiqAPI.process.start("${next}")`)).profileId,next);
+        result.switchProfile=elapsed(switching);
+      }
+      if(stage==="repeat"&&process.argv.includes("--check-merge")){
+        const checks=await js(`(async()=>{
+          const api=window.zaiqAPI;
+          const count=async()=>(await api.history.list("dashboard")).count;
+          const before=await count();
+          const reports=await Promise.all([api.health.check(),api.health.check({timeoutMs:4000})]);
+          const after=await count();
+          const started=new Promise(resolve=>{
+            const off=api.health.onProgress(p=>{if(p){off();resolve()}});
+          });
+          const cancelled=api.health.check().then(report=>report===null);
+          await started;
+          await api.settings.save({gameMode:true});
+          const aborted=await cancelled;
+          await api.settings.save({gameMode:false});
+          return {before,after,aborted,final:await count(),same:reports[0].startedAt===reports[1].startedAt};
+        })()`);
+        assert.deepEqual(checks,{before:1,after:2,aborted:true,final:2,same:true});
+        assert.equal(probes,2*63+16);
+        console.log("Two IPC calls, one history entry; interrupted by game mode OK");
+      }
+      const stop=performance.now();
+      assert.equal((await js("window.zaiqAPI.process.stop()")).state,"stopped");
+      if(stage==="first")result.stop=elapsed(stop);
+    }
+    assert.equal(children,3);
+    if(!reference)assert.equal(installs,testDns?2:0);
+    assert.equal(fs.readFileSync(path.join(temp,"hosts"),"utf8"),"# sandbox");
+    console.log("TIMINGS",JSON.stringify({...result,reads,installs}));
+    clearTimeout(deadline);
+    app.quit();
+    return;
+  }
   if(updates){
     const js=code=>first.webContents.executeJavaScript(code);
     assert.equal(await js("window.zaiqAPI.app.updateNotice().then(info=>info.latest)"),"v100.1.0");

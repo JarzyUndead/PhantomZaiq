@@ -35,7 +35,7 @@ export default function Profiles({paused}:{paused:boolean}){
   const test=()=>run(async()=>{
     setTesting(true);setScores([]);setProgress(undefined);
     try{
-      const report=await api.profiles.test(items.map(p=>p.id),{timeoutMs:3000,settleMs:1200});
+      const report=await api.profiles.test(items.map(p=>p.id),{timeoutMs:3000,settleMs:500});
       setScores([...report.results].sort((a,b)=>b.score-a.score||a.durationMs-b.durationMs));
       return report.cancelled?t("Тест отменён","Test cancelled"):t("Тест завершён","Test complete");
     }finally{setTesting(false)}
