@@ -1110,7 +1110,9 @@ async function bootstrap() {
             throw Error("Дождитесь завершения переключения профиля");
         return healthHistory.checkFull(source, {...defaults(), ...options});
     };
+    const discordUdp = () => servicesRef?.discordUdp?.();
     const autoReaction = new autoReaction_1.AutoReaction({
+        discordUdp,
         paused: () => quitting || !servicesRef || servicesRef.strategyTester.isRunning() || servicesRef.networkPaused || servicesRef.vpnPaused || servicesRef.gameActive || store.get().gameMode || servicesRef.autoBypass.isProcessing(),
         healthCheck,
         checkFull: () => checkFull("reaction"),
@@ -1188,6 +1190,7 @@ async function bootstrap() {
         return null;
     };
     const autoBypass = new autoBypass_1.AutoBypass({
+        discordUdp,
         filterHosts,
         paused: () => quitting || !servicesRef || servicesRef.networkPaused || servicesRef.vpnPaused || servicesRef.gameActive || store.get().gameMode || servicesRef.strategyTester.isRunning(),
         projectRoot,

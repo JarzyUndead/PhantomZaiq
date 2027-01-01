@@ -585,8 +585,8 @@ class AutoBypass {
             return;
         }
         if (this.stopped || this.deps.paused?.() || pm.revision !== revision) return;
-        if (adaptive) await this.tuneRules(host, scope, revision);
-        else await this.findStrategy(host, status);
+        if (adaptive) await this.tuneRules(host, scope, revision, fromReport);
+        else await this.findStrategy(host, status, revision);
     }
     async pickCandidates(initialProfileId, category = null, scope = null) {
         const adaptive = !!scope;
@@ -718,7 +718,15 @@ class AutoBypass {
             this.deps.onLog("error", `Авто-обход: не удалось вернуть правила — ${error.message}`);
         }
     }
-    async tuneRules(host, scope, revision) {
+    async deferForVoice(host, revision, fromReport) {
+        const busy = await this.deps.discordUdp?.();
+        if (this.stopped || this.deps.paused?.() || this.deps.processManager.revision !== revision) return true;
+        if (!busy) return false;
+        this.deps.onLog("info", "Авто-обход: Discord использует UDP, смена правил отложена");
+        this.scheduleRetry(host, fromReport);
+        return true;
+    }
+    async tuneRules(host, scope, revision, fromReport) {
         const pm = this.deps.processManager;
         const category = this.deps.categoryForHost?.(host) ?? null;
         const interrupted = () => this.stopped || this.deps.paused?.() || pm.revision !== revision;
@@ -733,6 +741,7 @@ class AutoBypass {
         const guards = this.guardHosts(host, category);
         const baseline = await this.responding([host, ...guards]);
         if (interrupted() || baseline.includes(host) || (guards.length && !baseline.length)) return;
+        if (await this.deferForVoice(host, revision, fromReport) || interrupted()) return;
         const current = pm.currentStatus();
         if (current.state !== "running" || current.profileId !== "auto") return;
         this.autoTuneCount++;
@@ -796,7 +805,7 @@ class AutoBypass {
             }
         }
     }
-    async findStrategy(host, initial) {
+    async findStrategy(host, initial, revision = this.deps.processManager.revision) {
         const originalId = initial.profileId;
         if (!originalId) {
             this.deps.onLog("warn", `Авто-обход: неизвестен активный профиль, не могу подобрать стратегию для ${host}`);
@@ -806,6 +815,7 @@ class AutoBypass {
         const candidates = await this.pickCandidates(originalId, category);
         if (this.stopped || this.deps.paused?.() || candidates.length === 0)
             return;
+        if (await this.deferForVoice(host, revision, false)) return;
         this.autoTuneCount += 1;
         this.cooldowns.set(host, Date.now());
         const pm = this.deps.processManager;

@@ -303,6 +303,50 @@ test("stopping automatic response cancels a late restart", async () => {
   assert.equal(restarts, 0);
 });
 
+test("Discord UDP prevents a background restart but still allows configured notifications", async () => {
+  let busy = true, restarts = 0, notifications = 0;
+  const reaction = new AutoReaction({
+    initialSettings:{enabled:true, failureThreshold:1, action:"restart-and-notify"},
+    onLog(){}, onAction(){}, notify(){notifications++}, discordUdp:async()=>busy,
+    loadTargets:()=>({}), healthCheck:{check:async()=>({failed:1,total:1})},
+    processManager:{revision:1, getStatus:async()=>({state:"running",profileId:"auto"}),start:async()=>{restarts++}}
+  });
+  try {
+    await reaction.checkNow();
+    assert.equal(restarts,0);
+    assert.equal(notifications,1);
+    busy=false;
+    reaction.lastActionAt=null;
+    await reaction.checkNow();
+    assert.equal(restarts,1);
+  } finally { reaction.stop(); }
+});
+
+test("all built-in profiles keep media out of the driver queue and preserve discovery", async t => {
+  const options = sandbox(t);
+  fs.cpSync(path.join(__dirname, "../resources/config"),path.join(options.projectRoot,"config"),{recursive:true});
+  const store = new ProfileStore(options);
+  const pm = Object.create(ProcessManager.prototype);
+  pm.projectRoot=options.projectRoot;
+  for (const {id} of await store.list()) {
+    const plan = await store.resolve(id);
+    const baseline = [...plan.args];
+    const args = pm.buildArgs(plan.args);
+    assert.deepEqual(plan.args,baseline);
+    assert.equal(args.filter(a=>a.startsWith("--wf-raw-filter=")).length,1,id);
+    assert.match(args[0],/outbound and .*udp\.DstPort.*inbound and .*udp\.SrcPort/);
+    const start=args.indexOf("--name=Discord Voice");
+    const voice=args.slice(start,args.indexOf("--new",start)===-1?undefined:args.indexOf("--new",start));
+    assert(start>0 && voice.some(a=>a.includes("discord_ip_discovery")),id);
+    if (id!=="lab") assert(voice.indexOf("--out-range=-n4")>0 &&
+      voice.indexOf("--out-range=-n4") < voice.findIndex(a=>a.startsWith("--payload=")),id);
+    pm.getDisabledCategories=()=>["discord"];
+    const off=pm.buildArgs(plan.args);
+    assert(!off.includes("--name=Discord Voice") && off.includes(args[0]),id);
+    pm.getDisabledCategories=null;
+  }
+});
+
 test("profile editor gets original base order and names, reloads same-size changes and never shares mutable arrays", async t => {
   const options = sandbox(t);
   const config = path.join(options.projectRoot, "config");
@@ -842,6 +886,17 @@ function adaptiveFixture(t) {
   t.after(async()=>{watcher.stop();await watcher.pendingSave});
   return {watcher,state,pm,report,deps};
 }
+
+test("a UDP socket opened by Discord while checking controls defers tuning before any restart",async t=>{
+  const {watcher,state,report,deps}=adaptiveFixture(t);
+  deps.discordUdp=async()=>state.probes.length>1;
+  watcher.observeReport(report("DiscordGateway"));
+  await watcher.processQueue();
+  assert.deepEqual(state.calls,[]);
+  assert.equal(watcher.retryHosts.has("gateway.discord.gg"),true);
+  assert.equal(watcher.autoTuneCount,0);
+  assert(!state.held && !watcher.isTuning());
+});
 
 test("a failed gateway check outside list-auto selects a rule twice verified without losing video",async t=>{
   const {watcher,state,report,deps}=adaptiveFixture(t);

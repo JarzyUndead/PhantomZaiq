@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/RELEASE_NOTES_v3.1.7.md"><img src="https://img.shields.io/badge/version-3.1.7-a06be8?style=for-the-badge" alt="version" /></a>
+  <a href="docs/RELEASE_NOTES_v3.1.8.md"><img src="https://img.shields.io/badge/version-3.1.8-a06be8?style=for-the-badge" alt="version" /></a>
   <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-a06be8?style=for-the-badge&logo=windows11&logoColor=white" alt="Windows" />
   <a href="https://github.com/zaibat228/Zaiq"><img src="https://img.shields.io/badge/fork%20of-Zaiq-a06be8?style=for-the-badge" alt="fork of Zaiq" /></a>
   <a href="https://github.com/bol-van/zapret2"><img src="https://img.shields.io/badge/zapret2-v1.0.9-a06be8?style=for-the-badge" alt="zapret2" /></a>
@@ -15,7 +15,7 @@
 
 **PhantomZaiq** — форк приложения **Zaiq** для Windows 10/11 x64: авто-обход DPI-блокировок для сайтов и игр на движке **zapret2 v1.0.9** (winws2 + WinDivert), встроенный **Telegram-прокси** (TgWsProxy), управление обходом на роутере по SSH, современный интерфейс на React + TypeScript и подробная сетевая диагностика.
 
-[**Скачать последнюю версию**](https://github.com/JarzyUndead/PhantomZaiq/releases/latest) · [Что нового в 3.1.7](docs/RELEASE_NOTES_v3.1.7.md) · [Changelog](docs/CHANGELOG.md) · [Техническая документация](docs/TECHNICAL.md) · [Участие](CONTRIBUTING.md)
+[**Скачать последнюю версию**](https://github.com/JarzyUndead/PhantomZaiq/releases/latest) · [Что нового в 3.1.8](docs/RELEASE_NOTES_v3.1.8.md) · [Changelog](docs/CHANGELOG.md) · [Техническая документация](docs/TECHNICAL.md) · [Участие](CONTRIBUTING.md)
 
 > **Разработчик форка:** [JarzyUndead](https://github.com/JarzyUndead)
 > **Оригинальный проект:** Zaiq — автор [Andrey Morozov (andmz)](https://github.com/zaibat228) · [GitHub](https://github.com/zaibat228/Zaiq) · [Telegram-канал Zaiq](https://t.me/+Jg22yTt0EhwyMjli)
@@ -23,13 +23,22 @@
 
 ---
 
-## 🆕 Что нового в 3.1.7
+## 🆕 Что нового в 3.1.8
+
+- **Голос Discord без лишней нагрузки.** WinDivert больше не ставит в очередь пакеты RTP/RTCP и короткие служебные UDP-пакеты, идущие к голосовым и медиапортам Discord. Запросы определения IP и STUN обрабатываются как раньше.
+- **Меньше лишних пакетов в голосовых правилах.** Дополнительные отправки ограничены первыми четырьмя исходящими пакетами; у профиля `lab` сохранены его явные диапазоны.
+- **Фоновые переключения не мешают разговору.** Перед подбором правил и автоматическим перезапуском приложение проверяет, открыт ли UDP-сокет у Discord (PTB, Canary, Development, Vesktop). При активном сокете подбор откладывается, перезапуск пропускается; вручную профиль переключить можно.
+
+В 3.1.5 и новее приложение само сообщает о новой стабильной версии; проверить вручную можно в **Параметры → Обновления → Проверить на GitHub**.
+
+<details>
+<summary>Что было в 3.1.7</summary>
 
 - **Быстрее открываются окно и трей.** Приложение загружает историю и проверяет временные записи DNS в фоне. При переключении профиля не приходится заново устанавливать неизменившиеся правила DNS.
 - **Проверка сервисов с прогрессом.** Теперь приложение проверяет до 16 адресов одновременно и показывает результат каждого сервиса по мере готовности. Совпадающие проверки дают одну запись в истории.
 - **Быстрее начинаются проверки.** Первая фоновая проверка запланирована через 1,5 с после включения движка. В тесте профилей пауза перед проверкой каждого профиля сократилась с 1,2 до 0,5 с.
 
-В 3.1.5 и новее приложение само сообщает о новой стабильной версии; проверить вручную можно в **Параметры → Обновления → Проверить на GitHub**.
+</details>
 
 <details>
 <summary>Что было в 3.1.6</summary>
@@ -77,7 +86,7 @@
 
 </details>
 
-Подробности — в [описании выпуска 3.1.7](docs/RELEASE_NOTES_v3.1.7.md) и [истории изменений](docs/CHANGELOG.md).
+Подробности — в [описании выпуска 3.1.8](docs/RELEASE_NOTES_v3.1.8.md) и [истории изменений](docs/CHANGELOG.md).
 
 ---
 
@@ -89,6 +98,7 @@
 - **Авто-детектор блокировок (`--hostlist-auto`)**: движок сам определяет заблокированный домен и дописывает его в `list-auto.txt`, после чего применяет стратегию обхода.
 - **AutoBypass** следит за авто-списком и проверяет доступность новых и выученных доменов. Начиная с 3.1.6 встроенный профиль «Авто» дополнительно учитывает полные проверки сервисов. За один подбор проверяются до трёх разных правил HTTPS. Пауза между подборами одного правила — 10 минут, общий лимит — шесть подборов в час. При обнаружении игры или программы для трансляции подбор откладывается на пять минут.
 - **Защита от ложного перебора**: проверка TCP:443 по всем IP домена (2,5 с) — при недоступном IP перебор стратегий не запускается, а в журнал пишется причина.
+- **Голос Discord:** очередь WinDivert не загружается пакетами RTP/RTCP и короткими UDP-пакетами к голосовым и медиапортам; в голосовых правилах дополнительные отправки ограничены первыми четырьмя исходящими пакетами. Перед фоновым подбором и авто-перезапуском приложение проверяет UDP-сокет Discord (PTB, Canary, Development, Vesktop) и откладывает изменение, пока сокет открыт.
 - **Игровые профили**: `GameFilter TCP` / `GameFilter UDP` (известные процессы, `badsum` для UDP и `tcp_ts` для TCP) и пустой профиль `Anti-Cheat (без вмешательства)` для процессов популярных анти-читов (EAC, BattlEye, Vanguard, FACEIT, ESEA, PunkBuster, GameGuard, XignCode3, EA AntiCheat, Denuvo, Ricochet и др.).
 - **Пауза при AmneziaVPN и обрывах**: фоновые переключения профиля и авто-реакция приостанавливаются, пока активен адаптер AmneziaVPN (и минуту после отключения) или пока не отвечают оба контрольных сайта.
 - **DNS-обход (DoH + NRPT + hosts)**: при запущенном движке для доменов из `config/dns-bypass.json` временно подставляются рабочие IP (Cloudflare DoH, AdGuard DoH, Google DoH с проверкой TCP-доступности) и правила NRPT для всех поддоменов, включая динамические CDN Instagram, Facebook, TikTok, Steam и др. Откат автоматический при остановке движка; переключатель — в **Система → Настройки**.
@@ -168,11 +178,11 @@
 
 ## 📥 Установка
 
-Уже пользуетесь PhantomZaiq? См. [как обновить установленную или Portable-версию с сохранением данных](docs/RELEASE_NOTES_v3.1.7.md#как-обновиться).
+Уже пользуетесь PhantomZaiq? См. [как обновить установленную или Portable-версию с сохранением данных](docs/RELEASE_NOTES_v3.1.8.md#как-обновиться).
 
 1. Скачайте последние файлы из [Releases](https://github.com/JarzyUndead/PhantomZaiq/releases/latest):
-   - [**`PhantomZaiq-Setup-3.1.7.exe`**](https://github.com/JarzyUndead/PhantomZaiq/releases/download/v3.1.7/PhantomZaiq-Setup-3.1.7.exe) — установщик (WPF и NSIS, ~114 МиБ);
-   - [**`PhantomZaiq-Portable-3.1.7.zip`**](https://github.com/JarzyUndead/PhantomZaiq/releases/download/v3.1.7/PhantomZaiq-Portable-3.1.7.zip) — Portable-версия (~147 МиБ);
+   - [**`PhantomZaiq-Setup-3.1.8.exe`**](https://github.com/JarzyUndead/PhantomZaiq/releases/download/v3.1.8/PhantomZaiq-Setup-3.1.8.exe) — установщик (WPF и NSIS, ~114 МиБ);
+   - [**`PhantomZaiq-Portable-3.1.8.zip`**](https://github.com/JarzyUndead/PhantomZaiq/releases/download/v3.1.8/PhantomZaiq-Portable-3.1.8.zip) — Portable-версия (~147 МиБ);
    - файлы **`.sha256`** — контрольные суммы для проверки.
 2. Запустите установщик, подтвердите UAC, примите лицензию и выберите папку (по умолчанию `C:\Program Files\PhantomZaiq`). Portable распакуйте в отдельную папку с правами записи.
 3. Запустите **PhantomZaiq** (приложение само запросит права администратора — они нужны сетевому движку и драйверу).
@@ -245,7 +255,7 @@ cd ..
 # 2. Сборка интерфейса, PzMonitor.exe, манифеста целостности, selftest и app.asar
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -NoDeploy
 
-# 3. Тесты интерфейса (20 сценариев Playwright)
+# 3. Тесты интерфейса (26 сценариев Playwright)
 npm --prefix ui test
 
 # 4. Установщик и Portable (режим -Release дополнительно запускает Playwright)
@@ -273,6 +283,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1 -SourceInst
 | `node --test scripts/regression.test.js` | Регрессионные тесты обновлений, сетевых компонентов, журнала, истории и сохранения данных |
 | `npm --prefix ui test` | Сценарии Playwright с моделью IPC, включая уведомления, настройки и журнал |
 | `python scripts\check-release.py` | SHA-256 установщика и Portable, CRC ZIP, совпадение `app.asar`, `integrity.json` |
+| `python -B scripts\test_voice_filter.py` | Фильтр голоса Discord для 25 профилей: RTP/RTCP, короткие пакеты, STUN и определение IP (без запуска драйвера) |
 | `python -B scripts\test_portable_update.py` | Обновление с 3.1.0 и 3.1.6 до текущей сборки Portable и откат с проверкой данных |
 
 ---
@@ -330,6 +341,8 @@ SECURITY.md           Политика безопасности
 <summary><b>English summary</b></summary>
 
 **PhantomZaiq** is a fork of **Zaiq** by [JarzyUndead](https://github.com/JarzyUndead), based on the original Zaiq by Andrey Morozov (andmz). It provides automatic DPI bypass for websites and games (zapret2 v1.0.9, 25 presets, 17 profiles in the auto-tune candidate order, per-domain auto-hostlist), a hidden WinDivert driver build (`NetFltr01`), a built-in Telegram MTProto-over-WebSocket proxy ([TgWsProxy](https://github.com/Flowseal/tg-ws-proxy) v1.12.0, MIT), a Telegram / X / Instagram domain preset, SSH-based router toggle with router auto-detection, a React + TypeScript UI with seven palettes, and detailed network diagnostics.
+
+**3.1.8 highlights:** Discord voice traffic skips the WinDivert queue for RTP/RTCP and short keepalive UDP packets, voice desync bursts are limited to the first four outgoing packets, and background rule changes or restarts are postponed while a Discord UDP socket is open.
 
 **3.1.7 highlights:** Faster dashboard and tray startup, quicker profile switching and up to 16 concurrent service checks. The dashboard shows progress and completed services as results arrive.
 

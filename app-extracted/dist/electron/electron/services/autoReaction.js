@@ -140,6 +140,13 @@ class AutoReaction {
                 this.deps.onLog("warn", "Авто-реакция: процесс не запущен, перезапуск пропущен");
                 return;
             }
+            const engineRevision = this.deps.processManager.revision;
+            if (await this.deps.discordUdp?.()) {
+                this.deps.onLog("info", "Авто-реакция: Discord использует UDP, перезапуск пропущен");
+                return;
+            }
+            if (revision !== this.revision || !this.timer || this.deps.paused?.() ||
+                engineRevision !== this.deps.processManager.revision) return;
             const profileId = status.profileId ?? this.deps.getFallbackPresetId();
             this.deps.onLog("warn", `Авто-реакция: перезапуск профиля ${profileId}`);
             await this.deps.processManager.start(profileId);

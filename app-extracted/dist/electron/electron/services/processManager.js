@@ -1,4 +1,5 @@
 "use strict";
+const { protectVoice } = require("./voice");
 var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
@@ -455,7 +456,8 @@ class ProcessManager {
     }
     buildArgs(args) {
         const disabled = this.getDisabledCategories?.() ?? [];
-        return (0, serviceRouting_1.filterDisabledStrategyBlocks)(args, disabled).map((arg) => this.absolutize((0, serviceRouting_1.rewriteActiveListArg)(arg)));
+        const enabled = (0, serviceRouting_1.filterDisabledStrategyBlocks)(args, disabled);
+        return protectVoice(enabled).map((arg) => this.absolutize((0, serviceRouting_1.rewriteActiveListArg)(arg)));
     }
     /** Преобразует относительные пути runtime/... в абсолютные (cwd = runtime/bin). */
     absolutize(arg) {

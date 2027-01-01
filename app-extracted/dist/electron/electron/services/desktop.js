@@ -155,6 +155,8 @@ async function register(electron,services,show,refresh) {
     await fs.writeFile(marker,new Date().toISOString());
     const monitor=new Monitor(path.join(services.projectRoot,"assets","PzMonitor.exe"),app.getAppPath());
     services.imagesAbsent=images=>monitor.imagesAbsent(images);
+    // Called only when a background rule change or restart is imminent.
+    services.discordUdp=async()=>await monitor.request("discord-udp")==="1";
     const log=e=>services.processManager.log("warn",String(e));
     const loaded=await loadPrefs(file,normalize);
     let prefs=loaded.prefs, previous, bounds, automatic=false, lastMinute="", busy=false, exiting=false;

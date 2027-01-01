@@ -2,6 +2,11 @@
 
 Документ описывает архитектуру PhantomZaiq для Windows 10/11 x64.
 
+## Изменения 3.1.8
+
+- `services/voice.js` (`protectVoice`) вызывается в `ProcessManager.buildArgs` после `filterDisabledStrategyBlocks`. Если у профиля есть `--wf-udp-*` и нет собственного `--wf-raw-filter=`/`--wf-raw=`, в начало аргументов добавляется `--wf-raw-filter=(not udp or ... or ...)`: из очереди WinDivert исключаются UDP-пакеты к удалённым портам 19294–19344 и 50000–65535 с длиной полезной нагрузки 8–9 байт либо с первым байтом 128–191 (RTP/RTCP версии 2). Направление учитывается по `DstPort` для исходящих и `SrcPort` для входящих; диапазоны исходных `--wf-udp-*` не расширяются. В блоке `Discord Voice` перед первым `--payload=` при отсутствии `--out-range=` добавляется `--out-range=-n4` (дополнительные отправки только для первых четырёх исходящих пакетов); у `lab` явные диапазоны сохраняются. Проверка — `scripts/test_voice_filter.py` (600 проверок, 2 варианта фильтра для 25 профилей, `WinDivertHelperCompileFilter`/`WinDivertHelperEvalFilter`, драйвер не запускается).
+- `Monitor.cs` обрабатывает команду `discord-udp`: читает UDP-таблицы IPv4/IPv6 через `GetExtendedUdpTable` и проверяет владение сокетом процессами `Discord`, `DiscordPTB`, `DiscordCanary`, `DiscordDevelopment`, `Vesktop`; наружу возвращается только `1`/`0`, без адресов, портов и PID. `desktop.js` предоставляет `services.discordUdp`, `main.js` передаёт его в `AutoBypass` и `AutoReaction`. `AutoBypass` вызывает проверку перед изменением правил и перебором профиля (`deferForVoice`) и откладывает повтор; `AutoReaction` пропускает автоматический перезапуск движка, если сокет открыт, и после ожидания повторно сверяет `revision` и паузу. Ручное управление не ограничивается. [Описание выпуска](RELEASE_NOTES_v3.1.8.md).
+
 ## Изменения 3.1.7
 
 - `bootstrap` загружает историю и удаляет оставшиеся после аварии записи DNS параллельно с созданием интерфейса. Запуск движка и проверка сервисов дожидаются завершения этих операций. `process.status()` сразу возвращает состояние процесса и сведения о файлах; `process.status(true)` в диагностике ждёт параллельного опроса двух служб. При смене состояния старые ответы отбрасываются.
@@ -174,7 +179,7 @@ PhantomZaiq состоит из четырёх основных частей:
 
 ## Сборка, тесты и релиз
 
-Требования: Windows x64, Node.js 24+, npm, Python 3.12+ (Pillow), NSIS 3 (в выпусках 3.1.5–3.1.7 использована версия 3.13), .NET Framework 4.8 (`csc.exe`, WPF), папка готовой Electron-среды для упаковки установщика.
+Требования: Windows x64, Node.js 24+, npm, Python 3.12+ (Pillow), NSIS 3 (в выпусках 3.1.5–3.1.8 использована версия 3.13), .NET Framework 4.8 (`csc.exe`, WPF), папка готовой Electron-среды для упаковки установщика.
 
 ```powershell
 # зависимости
@@ -212,7 +217,7 @@ python -B scripts\test_portable_update.py
 - `build-installer.ps1` параметры: `-SourceInstallDir`, `-Makensis`, `-CertificateThumbprint` (подпись через `Set-AuthenticodeSignature`, без сертификата пропускается). Сначала скрипт собирает пакет NSIS и встраивает его в мастер WPF. Затем добавляет `portable.flag`, исходные настройки и списки из репозитория и создаёт Portable-архив.
 - `ui/version.mjs` обновляет версию ресурсов `PhantomZaiq.exe` через `rcedit`; версия берётся из `app-extracted/package.json` и должна совпадать с `ui/package.json`.
 - **CI** (`.github/workflows/windows.yml`): на `push`/`pull_request` — `windows-latest`, Node 24, `npm install --omit=dev` в `app-extracted`, `scripts/build.ps1 -NoDeploy`, установка Chromium и `npm test` в `ui`, выгрузка `build/app.asar` и `PzMonitor.exe`. Ручной запуск (`workflow_dispatch`, `installer=true`) — job `installer` на self-hosted runner `phantomzaiq-build` с окружением `windows-release` и переменной `PZ_RUNTIME`.
-- **Тесты**: `scripts/selftest.js` и `scripts/workspace-test.js` (конфигурация, сетевые компоненты, настройки, снимки, DPAPI), `scripts/regression.test.js` (регрессионные проверки), `ui/tests/app.spec.js` (Playwright с тестовым API), `test_portable_update.py` (обновление с 3.1.0 и 3.1.6 и возврат к каждой из них), `check-release.py`.
+- **Тесты**: `scripts/selftest.js` и `scripts/workspace-test.js` (конфигурация, сетевые компоненты, настройки, снимки, DPAPI), `scripts/regression.test.js` (регрессионные проверки), `ui/tests/app.spec.js` (Playwright с тестовым API), `test_voice_filter.py` (фильтр голоса Discord для 25 профилей), `test_portable_update.py` (обновление с 3.1.0 и 3.1.6 и возврат к каждой из них), `check-release.py`.
 - **Сравнение скорости**: `compare-startup.py` меняет порядок версий в каждом следующем прогоне. Проверяются старт в трей, Vector с отключённым DNS-обходом и «Авто» с имитацией DNS. Запрос текущих правил Windows выполняется только для чтения. Файл hosts временный, запуск движка, изменение правил и ответы 63 адресов имитируются. `benchmark.cjs --http` отдельно проверяет сетевой клиент через локальный HTTP-сервер с задержкой 100 мс.
 - **Артефакты релиза**: `dist/PhantomZaiq-Setup-<version>.exe`, `PhantomZaiq-Portable-<version>.zip` и `.sha256` для каждого. Каталоги `dist/`, `build/`, `backup-original/`, `installer/stage/`, `node_modules/`, `ui/test-results/`, `app-extracted/dist/renderer/v2/`, `integrity.json`, `resources/assets/PzMonitor.exe` и пользовательские данные исключены из git (`.gitignore`).
 

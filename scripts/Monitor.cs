@@ -20,6 +20,40 @@ class Monitor {
     static extern SafeProcessHandle OpenProcess(uint access, bool inherit, int pid);
     [DllImport("psapi.dll")]
     static extern bool GetProcessMemoryInfo(SafeProcessHandle process, ref MemoryCounters counters, uint size);
+    [DllImport("iphlpapi.dll")]
+    static extern uint GetExtendedUdpTable(IntPtr table, ref int size, bool sort, int family, int tableClass, int reserved);
+
+    // UDP_TABLE_OWNER_PID rows (IPv4/IPv6) end with a DWORD PID. Only read
+    // that field. No addresses, ports or process IDs leave the helper.
+    static bool HasUdpOwner(HashSet<int> owners, int family) {
+        int size = 0, stride = family == 2 ? 12 : 28;
+        uint result = GetExtendedUdpTable(IntPtr.Zero, ref size, false, family, 1, 0);
+        if (result == 50) return false; // ERROR_NOT_SUPPORTED
+        for (int attempt = 0; result == 122 && attempt < 3; attempt++) {
+            if (size < 4 || size > 16 * 1024 * 1024) break;
+            int capacity = size;
+            var table = Marshal.AllocHGlobal(capacity);
+            try {
+                result = GetExtendedUdpTable(table, ref size, false, family, 1, 0);
+                if (result != 0) continue;
+                int count = Marshal.ReadInt32(table);
+                if (count < 0 || count > (capacity - 4) / stride) break;
+                for (int i = 1; i <= count; i++)
+                    if (owners.Contains(Marshal.ReadInt32(table, i * stride))) return true;
+                return false;
+            } finally { Marshal.FreeHGlobal(table); }
+        }
+        throw new InvalidOperationException();
+    }
+    static bool DiscordUdp() {
+        var ids = new HashSet<int>();
+        foreach (var name in new[] {"Discord", "DiscordPTB", "DiscordCanary", "DiscordDevelopment", "Vesktop"}) {
+            foreach (var p in Process.GetProcessesByName(name)) {
+                using (p) { ids.Add(p.Id); }
+            }
+        }
+        return ids.Count > 0 && (HasUdpOwner(ids, 2) || HasUdpOwner(ids, 23));
+    }
     static string PrivateSets(string ids) {
         if (ids.Length == 0) return "";
         var values = new List<string>();
@@ -71,7 +105,8 @@ class Monitor {
         string line;
         while ((line = Console.ReadLine()) != null) {
             try {
-                if (line == "traffic") Counters("");
+                if (line == "discord-udp") Console.WriteLine(DiscordUdp() ? "1" : "0");
+                else if (line == "traffic") Counters("");
                 else if (line.StartsWith("traffic:")) Counters(line.Substring(8));
                 else if (line.StartsWith("memory:")) Console.WriteLine(PrivateSets(line.Substring(7)));
                 else if (line == "ping") {
