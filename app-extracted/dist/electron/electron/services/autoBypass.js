@@ -11,9 +11,12 @@ const node_util_1 = require("node:util");
 const dohResolver = require("./dohResolver");
 const dns = require("node:dns/promises");
 const net = require("node:net");
-const {baseFor, compatible, isDomain, MAX_RULES, RULE_TTL, scopeFor} = require("./adaptiveRules");
+const {baseFor, compatible, isDomain, MAX_RULES, registrableDomain, RULE_TTL, scopeFor} = require("./adaptiveRules");
 const execFileAsync = (0, node_util_1.promisify)(node_child_process_1.execFile);
 const AUTO_LIST_RELATIVE = ["runtime", "lists", "list-auto.txt"];
+const DEFAULT_SCOPES = ["discord", "youtube", "googlevideo"];
+const CONTROL_TARGET_KEYS = new Set(["GoogleMain", "GoogleGstatic", "CloudflareWeb", "CloudflareCDN"]);
+const RULE_SOURCE = new Set(["report", "history", "learned"]);
 const DEFAULT_OPTIONS = {
     pollIntervalMs: 1000,
     startDelayMs: 250,
@@ -31,6 +34,17 @@ const DEFAULT_OPTIONS = {
     maxAutoTunePerSession: 6,
     deferWhileGaming: true,
     deferRetryMs: 5 * 60 * 1000,
+    // A single typed failure is only a signal; it must be confirmed by a
+    // fresh probe or a second report inside this window.
+    failureConfirmWindowMs: 15 * 60 * 1000,
+    latencyDegradeFactor: 2.5,
+    latencyDegradeMinMs: 1500,
+    rollbackCooldownMs: 30 * 60 * 1000,
+    maxRuleRollbacks: 3,
+    rollbackWindowMs: 24 * 60 * 60 * 1000,
+    ruleVerifyMs: 6 * 60 * 60 * 1000,
+    dynamicRevalidateMs: 6 * 60 * 60 * 1000,
+    networkCheckMs: 30 * 1000,
 };
 const GAMING_OR_STREAMING_PROCESSES = new Set([
     "obs64.exe", "obs32.exe", "streamlabs.exe", "streamlabs obs.exe", "twitchstudio.exe",
@@ -98,6 +112,20 @@ function isDnsFailure(error) {
         return false;
     return /ENOTFOUND|EAI_AGAIN|ENODATA|ERR_NAME_NOT_RESOLVED|getaddrinfo/i.test(error);
 }
+function failureKind(result) {
+    if (result && typeof result.failureType === "string")
+        return result.failureType;
+    const text = `${result?.error ?? ""}`;
+    if (result?.status === "timeout" || /timeout|таймаут|ETIMEDOUT/i.test(text))
+        return "timeout";
+    if (isDnsFailure(text))
+        return "dns";
+    if (/ERR_SSL|ERR_TLS|EPROTO|CERT|certificate|handshake|socket hang up/i.test(text))
+        return "tls";
+    if (/ECONNREFUSED|ECONNRESET|ECONNABORTED|EPIPE|ECONNCLOSED/i.test(text))
+        return "tcp";
+    return "network";
+}
 function isIpv4(value) {
     return typeof value === "string" && /^\d{1,3}(?:\.\d{1,3}){3}$/.test(value);
 }
@@ -141,6 +169,20 @@ async function tcpReachable(host, port = 443, timeoutMs = 2500) {
     const open = checks.filter((row) => row.ok).map((row) => row.ip);
     return { reachable: open.length > 0, dnsError: false, ips, open };
 }
+function isoDate(value) {
+    return typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : null;
+}
+function validScope(scope) {
+    return typeof scope === "string" && (/^[a-z0-9-]{1,48}$/.test(scope) || (scope.startsWith("site:") && isDomain(scope.slice(5))));
+}
+function timeLabel(ms) {
+    try {
+        return new Date(ms).toLocaleTimeString("ru-RU", {hour: "2-digit", minute: "2-digit"});
+    }
+    catch {
+        return new Date(ms).toISOString().slice(11, 16);
+    }
+}
 class AutoBypass {
     deps;
     options;
@@ -157,6 +199,7 @@ class AutoBypass {
     pendingChecks = new Map();
     reportAttempts = new Map();
     restoreRevision = null;
+    restoreNotBefore = 0;
     tried = new Map();
     outcomes = new Map();
     services = new Map();
@@ -165,8 +208,23 @@ class AutoBypass {
     stateLoaded = false;
     stopped = false;
     pendingSave = Promise.resolve();
+    saveQueued = false;
     retryTimers = new Set();
     retryHosts = new Set();
+    failureSignals = new Map();
+    degradationSignals = new Map();
+    degradationConfirm = new Set();
+    latencyBaselines = new Map();
+    lastScopeRates = new Map();
+    ruleRollbacks = new Map();
+    rollbackQueue = [];
+    rollbackRetryPending = false;
+    lastRestoreError = null;
+    revalidating = false;
+    networkFp = null;
+    lastNetworkCheckAt = 0;
+    lastDynamicRevalidateAt = Date.now();
+    lastOwnProbeAt = 0;
     tcpReachable;
     checkIps;
     resolveDoh;
@@ -180,6 +238,58 @@ class AutoBypass {
         this.tcpReachable = deps.tcpReachable ?? tcpReachable;
         this.checkIps = deps.checkIps ?? reachableFromIps;
         this.resolveDoh = deps.resolveDoh ?? ((host, timeoutMs) => dohResolver.resolveViaDoh(host, timeoutMs));
+    }
+    ruleRecord(scope, row, extra = {}) {
+        const base = row && typeof row === "object" ? row : {};
+        const at = isoDate(base.at) ?? new Date().toISOString();
+        const category = typeof (extra.category ?? base.category) === "string" ? (extra.category ?? base.category)
+            : (scope.startsWith("site:") ? null : (scope === "googlevideo" ? "youtube" : scope));
+        const record = {
+            schemaVersion: 2,
+            profileId: extra.profileId ?? base.profileId,
+            at,
+            updatedAt: isoDate(extra.updatedAt ?? base.updatedAt) ?? at,
+            lastVerifiedAt: isoDate(extra.lastVerifiedAt ?? base.lastVerifiedAt) ?? at,
+            successStreak: Number.isFinite(extra.successStreak ?? base.successStreak) ? Math.max(0, Math.round(extra.successStreak ?? base.successStreak)) : 0,
+            failureStreak: Number.isFinite(extra.failureStreak ?? base.failureStreak) ? Math.max(0, Math.round(extra.failureStreak ?? base.failureStreak)) : 0,
+            baselineProfileId: typeof (extra.baselineProfileId ?? base.baselineProfileId) === "string" && compatible(extra.baselineProfileId ?? base.baselineProfileId)
+                ? (extra.baselineProfileId ?? base.baselineProfileId) : baseFor(scope),
+            source: RULE_SOURCE.has(extra.source ?? base.source) ? (extra.source ?? base.source) : "report",
+            category,
+            scope,
+            reason: typeof (extra.reason ?? base.reason) === "string" ? (extra.reason ?? base.reason).slice(0, 240) : "прежнее правило",
+            attempts: Number.isFinite(extra.attempts ?? base.attempts) ? Math.max(0, Math.round(extra.attempts ?? base.attempts)) : 0,
+        };
+        const hosts = extra.hosts ?? base.hosts;
+        if (Array.isArray(hosts)) {
+            const clean = [...new Set(hosts.filter(isDomain))].slice(0, 64);
+            if (clean.length) record.hosts = clean;
+        }
+        const baselineRate = extra.baselineRate ?? base.baselineRate;
+        if (Number.isFinite(baselineRate)) record.baselineRate = Math.max(0, Math.min(1, baselineRate));
+        const evidence = extra.evidence ?? base.evidence;
+        if (evidence && typeof evidence === "object" && Number.isFinite(evidence.passed) && Number.isFinite(evidence.total)) {
+            record.evidence = {passed: Math.max(0, Math.round(evidence.passed)), total: Math.max(0, Math.round(evidence.total))};
+        }
+        for (const key of ["rolledBackFrom", "rolledBackAt", "rollbackReason"]) {
+            const value = extra[key] ?? base[key];
+            if (typeof value === "string" && value) record[key] = value.slice(0, 240);
+        }
+        const previous = extra.previousRule ?? base.previousRule;
+        if (previous && typeof previous === "object" && typeof previous.profileId === "string" && compatible(previous.profileId)) {
+            record.previousRule = {
+                schemaVersion: 2, profileId: previous.profileId, at: isoDate(previous.at) ?? at,
+                updatedAt: isoDate(previous.updatedAt) ?? isoDate(previous.at) ?? at,
+                lastVerifiedAt: isoDate(previous.lastVerifiedAt) ?? isoDate(previous.at) ?? at,
+                successStreak: Number.isFinite(previous.successStreak) ? previous.successStreak : 0,
+                failureStreak: 0, baselineProfileId: typeof previous.baselineProfileId === "string" ? previous.baselineProfileId : baseFor(scope),
+                source: RULE_SOURCE.has(previous.source) ? previous.source : "report",
+                category, scope, reason: typeof previous.reason === "string" ? previous.reason.slice(0, 240) : "прежнее правило",
+                attempts: Number.isFinite(previous.attempts) ? previous.attempts : 0,
+            };
+            if (Array.isArray(previous.hosts)) record.previousRule.hosts = previous.hosts.filter(isDomain).slice(0, 64);
+        }
+        return record;
     }
     async loadState() {
         if (this.stateLoaded)
@@ -204,15 +314,41 @@ class AutoBypass {
             if (raw?.rules && typeof raw.rules === "object") {
                 for (const [scope, row] of Object.entries(raw.rules)) {
                     if (this.rules.size >= MAX_RULES) break;
-                    if (!/^[a-z0-9-]{1,48}$/.test(scope) && !(scope.startsWith("site:") && isDomain(scope.slice(5)))) continue;
-                    const age = Date.now() - Date.parse(row?.at);
-                    if (age >= 0 && age < RULE_TTL && typeof row.profileId === "string" && compatible(row.profileId))
-                        this.rules.set(scope, {profileId:row.profileId, at:row.at});
+                    if (!validScope(scope)) continue;
+                    if (!row || typeof row !== "object" || typeof row.profileId !== "string" || !compatible(row.profileId)) continue;
+                    const at = isoDate(row.at);
+                    if (!at) continue;
+                    const age = Date.now() - Date.parse(at);
+                    if (!(age >= 0 && age < RULE_TTL)) continue;
+                    // Old {profileId, at} entries migrate without losing the rule.
+                    const migrated = this.ruleRecord(scope, row, {
+                        baselineProfileId: typeof row.baselineProfileId === "string" ? row.baselineProfileId : baseFor(scope),
+                        source: RULE_SOURCE.has(row.source) ? row.source : "report",
+                        reason: typeof row.reason === "string" && row.reason ? row.reason : "правило из прежней версии",
+                        attempts: Number.isFinite(row.attempts) ? row.attempts : 1,
+                    });
+                    this.rules.set(scope, migrated);
                 }
                 if ([...this.rules.keys()].some(scope => scope.startsWith("site:"))) {
-                    const hosts = new Set(await this.readHosts());
-                    for (const scope of this.rules.keys())
-                        if (scope.startsWith("site:") && !hosts.has(scope.slice(5))) this.rules.delete(scope);
+                    const hosts = new Set((await this.readHosts()) ?? []);
+                    for (const scope of [...this.rules.keys()])
+                        if (scope.startsWith("site:") && !this.siteRuleActive(scope, hosts)) this.rules.delete(scope);
+                }
+            }
+            if (raw?.rollbacks && typeof raw.rollbacks === "object") {
+                for (const [scope, row] of Object.entries(raw.rollbacks)) {
+                    if (this.ruleRollbacks.size >= 64 || !validScope(scope) || !row || typeof row !== "object") continue;
+                    const at = isoDate(row.at);
+                    if (!at || typeof row.profileId !== "string") continue;
+                    this.ruleRollbacks.set(scope, {
+                        scope, profileId: row.profileId,
+                        restoredProfileId: typeof row.restoredProfileId === "string" ? row.restoredProfileId : baseFor(scope),
+                        at, reason: typeof row.reason === "string" ? row.reason.slice(0, 240) : "",
+                        count: Number.isFinite(row.count) ? Math.max(0, Math.round(row.count)) : 0,
+                        until: Number.isFinite(row.until) ? row.until : 0,
+                        recovered: row.recovered === true,
+                        resolvedAt: isoDate(row.resolvedAt) ?? undefined,
+                    });
                 }
             }
         }
@@ -224,12 +360,14 @@ class AutoBypass {
         try {
             await (0, promises_1.mkdir)(node_path_1.default.dirname(this.stateFilePath), { recursive: true });
             const payload = {
+                schemaVersion: 2,
                 version: 1,
                 updatedAt: new Date().toISOString(),
                 outcomes: Object.fromEntries(this.outcomes),
                 services: Object.fromEntries(this.services),
-                rules: Object.fromEntries(this.rules),
+                rules: Object.fromEntries([...this.rules].map(([scope, row]) => [scope, this.ruleRecord(scope, row)])),
                 lastSolvedProfileId: this.lastSolvedProfileId,
+                rollbacks: Object.fromEntries([...this.ruleRollbacks].map(([scope, row]) => [scope, { ...row }])),
             };
             const temp = `${this.stateFilePath}.tmp`;
             await (0, promises_1.writeFile)(temp, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
@@ -239,20 +377,33 @@ class AutoBypass {
             // не критично для работы автоподбора
         }
     }
-    recordOutcome(host, outcome) {
-        this.outcomes.set(host, outcome);
-        if (this.saveQueued) return;
+    queueSave() {
+        if (this.saveQueued) return this.pendingSave;
         this.saveQueued = true;
         this.pendingSave = this.pendingSave.then(() => {
             this.saveQueued = false;
             return this.saveState();
         });
+        return this.pendingSave;
+    }
+    recordOutcome(host, outcome) {
+        this.outcomes.set(host, outcome);
+        return this.queueSave();
     }
     isTuning() {
         return this.tuning;
     }
     isProcessing() {
         return this.processing;
+    }
+    onAutoTuneSetting(enabled) {
+        if (enabled === false) {
+            this.pendingChecks.clear();
+            this.rollbackQueue = [];
+            this.failureSignals.clear();
+            this.degradationConfirm.clear();
+        }
+        this.deps.onRulesChanged?.();
     }
     async detectGamingOrStreaming() {
         if (process.platform !== "win32")
@@ -273,6 +424,10 @@ class AutoBypass {
         }
         return "";
     }
+    deferLog(host, reason, fromReport = false) {
+        const next = timeLabel(Date.now() + this.options.deferRetryMs);
+        this.deps.onLog("info", `Авто-обход: ${host} — отложено: ${reason}; следующая попытка в ${next}${fromReport ? " (после отчёта проверки)" : ""}`);
+    }
     scheduleRetry(host, fromReport = false) {
         if (this.stopped || this.retryHosts.has(host)) return;
         const revision = this.deps.processManager.revision;
@@ -284,6 +439,19 @@ class AutoBypass {
             if (fromReport) this.pendingChecks.set(scopeFor(host, this.deps.categoryForHost?.(host)), host);
             else if (!this.queue.includes(host))
                 this.queue.push(host);
+            void this.processQueue();
+        }, this.options.deferRetryMs);
+        if (typeof timer.unref === "function")
+            timer.unref();
+        this.retryTimers.add(timer);
+    }
+    scheduleRollbackRetry() {
+        if (this.stopped || this.rollbackRetryPending) return;
+        this.rollbackRetryPending = true;
+        const timer = setTimeout(() => {
+            this.retryTimers.delete(timer);
+            this.rollbackRetryPending = false;
+            if (this.stopped) return;
             void this.processQueue();
         }, this.options.deferRetryMs);
         if (typeof timer.unref === "function")
@@ -306,6 +474,7 @@ class AutoBypass {
         for (const timer of this.retryTimers) clearTimeout(timer);
         this.retryTimers.clear();
         this.retryHosts.clear();
+        this.rollbackRetryPending = false;
         if (this.timer !== null) {
             clearInterval(this.timer);
             this.timer = null;
@@ -316,10 +485,14 @@ class AutoBypass {
             running: this.timer !== null,
             known: [...this.known],
             queued: [...this.queue],
+            pendingChecks: [...this.pendingChecks.keys()],
+            rollbackQueue: [...this.rollbackQueue],
             processing: this.processing,
             tuning: this.tuning,
             autoTuneCount: this.autoTuneCount,
+            autoTuneEnabled: this.deps.isAutoTuneEnabled?.() !== false,
             outcomes: Object.fromEntries(this.outcomes),
+            lastRestoreError: this.lastRestoreError,
         };
     }
     async readHosts() {
@@ -335,6 +508,36 @@ class AutoBypass {
             this.hostCache = undefined;
             return null;
         }
+    }
+    siteRuleActive(scope, hosts) {
+        const base = scope.slice(5);
+        for (const host of hosts) {
+            if (host === base || host.endsWith(`.${base}`) || registrableDomain(host) === base) return true;
+        }
+        return false;
+    }
+    siteHostsFor(scope) {
+        if (!scope.startsWith("site:")) return [];
+        const base = scope.slice(5);
+        const hosts = [];
+        for (const host of this.known) {
+            if (host === base || host.endsWith(`.${base}`) || registrableDomain(host) === base) hosts.push(host);
+        }
+        if (!hosts.length) {
+            const row = this.rules.get(scope);
+            if (Array.isArray(row?.hosts)) for (const host of row.hosts) if (isDomain(host)) hosts.push(host);
+        }
+        if (!hosts.length && isDomain(base)) hosts.push(base);
+        return [...new Set(hosts)].slice(0, 64);
+    }
+    siteHostsByScope(choices) {
+        const map = new Map();
+        const scopes = choices instanceof Map ? [...choices.keys()] : [];
+        for (const scope of scopes) {
+            if (typeof scope === "string" && scope.startsWith("site:"))
+                map.set(scope, this.siteHostsFor(scope));
+        }
+        return map;
     }
     shouldRecheck(host, now) {
         const outcome = this.outcomes.get(host);
@@ -353,26 +556,63 @@ class AutoBypass {
         const status = typeof pm.currentStatus === "function" ? pm.currentStatus() : null;
         return status ? status.state === "running" : pm.getStatus().then((s) => s.state === "running");
     }
+    async currentStatus() {
+        const pm = this.deps.processManager;
+        return typeof pm.currentStatus === "function" ? pm.currentStatus() : await pm.getStatus();
+    }
     async tick() {
         if (this.ticking) return;
         this.ticking = true;
         try { await this.poll(); }
         finally { this.ticking = false; }
     }
+    networkCheck(now) {
+        if (now - this.lastNetworkCheckAt < this.options.networkCheckMs) return;
+        this.lastNetworkCheckAt = now;
+        let fp = null;
+        try {
+            fp = (this.deps.networkFingerprint ?? dohResolver.networkFingerprint)();
+        } catch { /* сетевые интерфейсы могут быть временно недоступны */ }
+        if (typeof fp !== "string" || !fp) return;
+        if (this.networkFp !== null && fp !== this.networkFp) this.onNetworkChanged();
+        if (this.networkFp === null) this.networkFp = fp;
+    }
+    onNetworkChanged() {
+        const now = Date.now();
+        this.deps.onLog("info", "Авто-обход: обнаружена смена сети — сбрасываю кэш DoH и перепроверяю DNS-обход и правила «Авто»");
+        this.failureSignals.clear();
+        this.degradationSignals.clear();
+        this.degradationConfirm.clear();
+        try {
+            (this.deps.resetDohCache ?? dohResolver.resetDohCache)();
+        } catch { /* кэш уже пуст */ }
+        this.lastDynamicRevalidateAt = now;
+        if (this.deps.dnsBypass?.revalidateDynamic) {
+            Promise.resolve(this.deps.dnsBypass.revalidateDynamic()).catch(() => undefined);
+        }
+        void this.verifyRules("смена сети", {onlyStale: false}).catch(() => undefined);
+    }
     async poll() {
         // A temporary restart must not clear the other service's pending check.
         if (this.stopped || this.tuning || this.deps.paused?.()) return;
         await this.loadState();
-        if (this.restoreRevision !== null && !this.processing) await this.restoreRules(this.restoreRevision);
+        const now = Date.now();
+        this.networkCheck(now);
+        if (this.rules.size) this.expireRules(now, true);
+        if (this.restoreRevision !== null && !this.processing && now >= this.restoreNotBefore) await this.restoreRules(this.restoreRevision);
         const running = await this.engineRunning();
         if (this.deps.loadTargets && !running) {
             this.pendingChecks.clear();
             this.engineWasRunning = false;
             return;
         }
+        if (running && this.deps.dnsBypass?.revalidateDynamic && now - this.lastDynamicRevalidateAt >= this.options.dynamicRevalidateMs) {
+            this.lastDynamicRevalidateAt = now;
+            Promise.resolve(this.deps.dnsBypass.revalidateDynamic()).catch(() => undefined);
+        }
         const allHosts = await this.readHosts();
         if (allHosts === null) {
-            if (running && this.pendingChecks.size) void this.processQueue();
+            if (running && (this.pendingChecks.size || this.rollbackQueue.length)) void this.processQueue();
             return;
         }
         const hosts = this.deps.filterHosts ? this.deps.filterHosts(allHosts) : allHosts;
@@ -392,15 +632,15 @@ class AutoBypass {
                 this.deps.onLog("info", `Авто-обход: движок обнаружил блокировку ${host} и добавил домен в авто-список`);
             }
             this.known = nextKnown;
-            for (const key of this.rules.keys())
-                if (key.startsWith("site:") && !this.known.has(key.slice(5))) this.rules.delete(key);
+            for (const key of [...this.rules.keys()])
+                if (key.startsWith("site:") && !this.siteRuleActive(key, this.known)) this.rules.delete(key);
         }
         // A category change can produce a different filtered list even for identical bytes.
         this.previousHosts = this.hostCache ? hosts : undefined;
         if (started) {
+            this.expireRules(now, true);
             // Домены, выученные в прошлых сеансах, перепроверяем при запуске движка:
             // без записи в outcomes (например, www.instagram.com) или с давней ошибкой.
-            const now = Date.now();
             const pending = new Set(this.queue);
             let queued = 0;
             for (const host of hosts) {
@@ -412,9 +652,10 @@ class AutoBypass {
             }
             if (queued > 0)
                 this.deps.onLog("info", `Авто-обход: при запуске движка перепроверю выученные домены (${queued})`);
+            if (this.rules.size) void this.verifyRules("перезапуск движка", {onlyStale: true}).catch(() => undefined);
         }
         // Пока движок выключен, очередь ждёт его запуска.
-        if (running && (this.queue.length > 0 || this.pendingChecks.size) && !this.processing)
+        if (running && (this.queue.length > 0 || this.pendingChecks.size || this.rollbackQueue.length) && !this.processing)
             void this.processQueue();
     }
     async processQueue() {
@@ -423,8 +664,14 @@ class AutoBypass {
             return;
         this.processing = true;
         try {
-            while (this.queue.length > 0 || this.pendingChecks.size) {
+            while (this.rollbackQueue.length > 0 || this.queue.length > 0 || this.pendingChecks.size > 0) {
                 if(this.stopped || this.deps.paused?.())break;
+                if (this.rollbackQueue.length > 0) {
+                    const outcome = await this.processRollbackTask(this.rollbackQueue[0]);
+                    if (outcome === "deferred") break;
+                    if (outcome === "done" || outcome === "skip") this.rollbackQueue.shift();
+                    continue;
+                }
                 const pending = this.pendingChecks.entries().next().value;
                 const host = pending ? pending[1] : this.queue.shift();
                 if (pending) this.pendingChecks.delete(pending[0]);
@@ -443,6 +690,7 @@ class AutoBypass {
         }
     }
     async probe(host) {
+        this.lastOwnProbeAt = Date.now();
         try {
             return await this.deps.healthCheck.checkSite(host, this.options.probeTimeoutMs, {fresh:true});
         }
@@ -515,6 +763,435 @@ class AutoBypass {
             return null;
         }
     }
+    recordFailureSignal(scope, type, now = Date.now()) {
+        let signal = this.failureSignals.get(scope);
+        if (!signal || now - signal.lastAt > this.options.failureConfirmWindowMs)
+            signal = {count: 0, firstAt: now, lastAt: now, types: []};
+        signal.count += 1;
+        signal.lastAt = now;
+        if (type) signal.types = [...signal.types.slice(-4), type];
+        if (this.failureSignals.size >= 128 && !this.failureSignals.has(scope))
+            this.failureSignals.delete(this.failureSignals.keys().next().value);
+        this.failureSignals.set(scope, signal);
+        return signal.count;
+    }
+    targetHost(row, targetsByKey) {
+        let raw = row?.url;
+        if (!raw && targetsByKey) {
+            const config = targetsByKey.get(row?.key);
+            raw = config?.url ?? config?.target;
+        }
+        if (!raw && row?.target && /^https?:\/\//i.test(row.target)) raw = row.target;
+        try {
+            const url = new URL(raw);
+            if (url.protocol !== "https:" || url.port) return null;
+            return isDomain(url.hostname) ? url.hostname : null;
+        } catch {
+            return null;
+        }
+    }
+    observeReport(report) {
+        const status = this.deps.processManager.currentStatus();
+        if (this.stopped || this.deps.paused?.() || this.tuning || status.state !== "running" ||
+            status.profileId !== "auto" || Date.parse(report.startedAt) < Date.parse(status.startedAt)) return;
+        if (this.deps.isAutoTuneEnabled?.() === false) return;
+        const settle = Number.isFinite(this.options.settleMs) ? this.options.settleMs : 0;
+        const started = Date.parse(status.startedAt ?? "");
+        if (Number.isFinite(started) && Date.parse(report.startedAt) < started + settle) return;
+        const web = report.results.filter(row => row.kind === "https" && !row.skipped);
+        const targets = this.deps.loadTargets().targets;
+        const targetsByKey = new Map(targets.map(row => [row.key, row]));
+        const targetHost = row => this.targetHost(row, targetsByKey);
+        const keySet = new Set(web.map(row => row.key));
+        const resolvedHosts = new Map();
+        for (const row of web) resolvedHosts.set(row, targetHost(row));
+        const now = Date.now();
+        const failed = web.filter(row => row.status !== "ok");
+        // Remember the service's own baseline success rate for later degradation checks.
+        const rates = new Map();
+        for (const row of web) {
+            const host = resolvedHosts.get(row);
+            const category = row.category;
+            const scope = scopeFor(host ?? "", category);
+            if (!host || scope === "site:") continue;
+            const entry = rates.get(scope) ?? {passed: 0, total: 0};
+            entry.total += 1;
+            if (row.status === "ok") entry.passed += 1;
+            rates.set(scope, entry);
+        }
+        this.lastScopeRates = new Map([...rates].map(([scope, r]) => [scope, r.total ? r.passed / r.total : 1]));
+        if (!web.length) return;
+        const controlsAlive = web.some(row => (CONTROL_TARGET_KEYS.has(row.key) || row.category === "cloudflare" || row.category === "google") && row.status === "ok");
+
+        // 1. Captive portal or control-site failure: never tune DPI rules.
+        if (failed.some(row => row.failureType === "captive" || row.httpStatus === 511)) {
+            if (failed.length) this.deps.onLog("info", "Авто-обход: обнаружен captive portal/перехват входа — подбор правил отложен");
+            return;
+        }
+        const controlFailed = failed.some(row => CONTROL_TARGET_KEYS.has(row.key) || row.category === "cloudflare" || row.category === "google");
+        if (controlFailed) {
+            this.deps.onLog("info", "Авто-обход: проблема на контрольных сайтах — похоже на общую сетевую аварию, подбор правил отложен");
+            return;
+        }
+
+        // 2. Persistent latency/TTFB degradation relative to the service's own baseline.
+        const degradeCandidates = [];
+        for (const row of web) {
+            const host = resolvedHosts.get(row);
+            if (!host) continue;
+            const sample = Number.isFinite(row.latencyMs) ? row.latencyMs : Number.isFinite(row.ttfbMs) ? row.ttfbMs : null;
+            if (sample === null) continue;
+            const key = host;
+            const base = this.latencyBaselines.get(key);
+            if (base) {
+                const threshold = Math.max(this.options.latencyDegradeMinMs, base.value * this.options.latencyDegradeFactor);
+                if (row.status === "ok" && sample > threshold) {
+                    const count = (this.degradationSignals.get(key) ?? 0) + 1;
+                    this.degradationSignals.set(key, count);
+                    if (count >= 2) degradeCandidates.push({row, host});
+                } else if (row.status === "ok") {
+                    this.degradationSignals.delete(key);
+                }
+            }
+            if (row.status === "ok" && !(base && sample > Math.max(this.options.latencyDegradeMinMs, base.value * this.options.latencyDegradeFactor))) {
+                if (base) base.value = base.samples < 8 ? (base.value * base.samples + sample) / (base.samples + 1) : base.value * 0.8 + sample * 0.2;
+                else this.latencyBaselines.set(key, {value: sample, samples: 1});
+                this.latencyBaselines.get(key).samples += 1;
+                if (this.latencyBaselines.size > 256) this.latencyBaselines.delete(this.latencyBaselines.keys().next().value);
+            }
+        }
+        for (const {row, host} of degradeCandidates) {
+            if (!host) continue;
+            const category = this.deps.categoryForHost?.(host);
+            if (!category || category !== row.category) continue;
+            const scope = scopeFor(host, category);
+            const blocked = now - (this.cooldowns.get(scope) ?? 0) < this.options.cooldownMs ||
+                now - (this.cooldowns.get(host) ?? 0) < this.options.unreachableRetryMs ||
+                this.rollbackQueue.includes(scope) || this.isRollbackBlocked(scope, now);
+            if (blocked) continue;
+            this.degradationConfirm.add(scope);
+            this.degradationSignals.delete(host);
+            if (!this.pendingChecks.has(scope) && this.pendingChecks.size < 2) {
+                this.pendingChecks.set(scope, host);
+                this.deps.onLog("info", `Авто-обход: устойчивая деградация задержки/TTFB ${row.key} — перепроверю перед подбором правила`);
+            }
+        }
+
+        // 3. Failures: server errors (5xx) are not DPI blocks; typed failures
+        // need a second observation; legacy reports without failureType already
+        // carry a confirmed failure from older callers/tests.
+        const actionable = failed.filter(row => row.failureType !== "http" && row.failureType !== "captive");
+        if (!actionable.length) {
+            if (failed.length) this.deps.onLog("info", "Авто-обход: ошибки HTTP/сервера не считаются DPI-блокировкой — подбор не нужен");
+            return;
+        }
+        if (actionable.length === web.length || (web.length >= 6 && actionable.length > web.length * .6)) {
+            this.deps.onLog("info", "Авто-обход: массовые сбои (общая сетевая авария) — подбор правил отложен");
+            return;
+        }
+        const keys = new Set(actionable.map(row => row.key));
+        const typedSignal = new Map();
+        for (const row of actionable) {
+            const host = resolvedHosts.get(row);
+            if (!host) continue;
+            const category = this.deps.categoryForHost?.(host);
+            if (!category || category !== row.category) continue;
+            const scope = scopeFor(host, category);
+            if (typeof row.failureType !== "string") {
+                // Legacy row: confirmed immediately, record two counts so the
+                // recheck probe keeps the existing fast confirmation path.
+                this.recordFailureSignal(scope, "legacy", now);
+                this.recordFailureSignal(scope, "legacy", now);
+                typedSignal.set(scope, {confirmed: true, legacy: true});
+            } else {
+                const count = this.recordFailureSignal(scope, row.failureType, now);
+                typedSignal.set(scope, {confirmed: count >= 2, type: row.failureType, count});
+                if (count >= 2)
+                    this.deps.onLog("info", `Авто-обход: подтверждённый сбой ${row.key} (${row.failureType}) — перепроверю перед подбором правила`);
+            }
+        }
+        const eligible = [];
+        for (const row of targets) {
+            if (row.kind !== "https" || !keys.has(row.key)) continue;
+            let url;
+            try { url = new URL(row.url); } catch { continue; }
+            const host = url.hostname;
+            if (url.protocol !== "https:" || url.port || !isDomain(host)) continue;
+            const category = this.deps.categoryForHost?.(host);
+            if (!category || category !== row.category) continue;
+            const scope = scopeFor(host, category);
+            if (this.queue.includes(host) || this.retryHosts.has(host) || now - (this.cooldowns.get(scope) ?? 0) < this.options.cooldownMs ||
+                now - (this.cooldowns.get(host) ?? 0) < this.options.unreachableRetryMs) continue;
+            eligible.push({scope,host,key:row.key,last:this.reportAttempts.get(scope) ?? 0});
+        }
+        // Rotate through failures so two consistently failing services cannot
+        // starve every entry lower down in targets.json.
+        for (const {scope,host,key} of eligible.sort((a,b) => a.last-b.last)) {
+            if (this.pendingChecks.size >= 2) break;
+            if (this.pendingChecks.has(scope)) continue;
+            this.pendingChecks.set(scope,host);
+            const signal = typedSignal.get(scope);
+            const kind = signal?.type ? ` (${signal.type})` : "";
+            if (signal && signal.confirmed === false) {
+                this.deps.onLog("info", `Авто-обход: одиночный сбой ${key}${kind} — перепроверю перед подбором правила`);
+            } else if (!signal?.type) {
+                this.deps.onLog("info", `Авто-обход: перепроверю сбой ${key} перед подбором правила`);
+            }
+        }
+
+        // 4. Rule lifecycle: track per-service success/failure streaks while
+        // controls are alive and queue rollback when a saved rule degrades.
+        if (this.rules.size) this.observeRuleHealth(web, resolvedHosts, controlsAlive, report, now);
+    }
+    observeRuleHealth(web, resolvedHosts, controlsAlive, report, now) {
+        const finishedAt = isoDate(report.finishedAt) ?? new Date(now).toISOString();
+        let matched = false;
+        for (const [scope, row] of [...this.rules]) {
+            if (!validScope(scope) || !row) continue;
+            const rule = this.ruleRecord(scope, row);
+            const serviceRows = web.filter(webRow => {
+                const host = resolvedHosts.get(webRow);
+                if (!host) return false;
+                if (scope.startsWith("site:")) {
+                    const base = scope.slice(5);
+                    return host === base || host.endsWith(`.${base}`) || registrableDomain(host) === base;
+                }
+                return scopeFor(host, webRow.category) === scope;
+            });
+            if (!serviceRows.length) {
+                this.rules.set(scope, rule);
+                continue;
+            }
+            const passedRows = serviceRows.filter(r => r.status === "ok").length;
+            const failedRows = serviceRows.length - passedRows;
+            matched = true;
+            rule.lastVerifiedAt = finishedAt;
+            rule.updatedAt = new Date(now).toISOString();
+            if (!rule.evidence) rule.evidence = {passed: 0, total: 0};
+            rule.evidence = {passed: rule.evidence.passed + passedRows, total: rule.evidence.total + serviceRows.length};
+            let rollbackReason = null;
+            if (failedRows === 0) {
+                rule.successStreak += 1;
+                rule.failureStreak = 0;
+            } else {
+                rule.successStreak = 0;
+                rule.failureStreak += 1;
+                if (rule.failureStreak >= 2 && controlsAlive)
+                    rollbackReason = "два неудачных полных отчёта подряд при живых контрольных сайтах";
+            }
+            if (!rollbackReason && Number.isFinite(rule.baselineRate) && rule.baselineRate > 0.5 &&
+                rule.evidence.total >= 6 && rule.evidence.passed / rule.evidence.total < rule.baselineRate - 0.25) {
+                rollbackReason = "успешность сервиса ниже исходной";
+            }
+            this.rules.set(scope, rule);
+            if (rollbackReason && !this.rollbackQueue.some(task => task.scope === scope) && !this.isRollbackBlocked(scope, now)) {
+                this.queueRollback(scope, rollbackReason, rule);
+            }
+        }
+        if (matched) void this.queueSave();
+    }
+    queueRollback(scope, reason, rule) {
+        const current = this.ruleRecord(scope, rule ?? this.rules.get(scope));
+        const previousRule = current.previousRule && compatible(current.previousRule.profileId) ? current.previousRule : null;
+        this.rollbackQueue.push({scope, profileId: current.profileId, previousRule, reason, queuedAt: Date.now()});
+        this.deps.onLog("warn", `Авто-обход: правило ${scope} деградировало (${reason}) — возвращаю к предыдущему/базовому`);
+    }
+    async processRollbackTask(task) {
+        if (!task) return "skip";
+        if (this.stopped) return "skip";
+        if (this.deps.paused?.()) return "deferred";
+        const pm = this.deps.processManager;
+        const revision = pm.revision;
+        const status = await this.currentStatus();
+        const host = this.rollbackVerifyHosts(task.scope)[0] ?? task.scope;
+        if ((await this.deferRollbackForVoiceOrGame(host, revision))) return "deferred";
+        if (this.stopped || this.deps.paused?.() || pm.revision !== revision) return "deferred";
+        const current = this.rules.get(task.scope);
+        if (!current || current.profileId !== task.profileId) return "skip";
+        const now = Date.now();
+        if (this.isRollbackBlocked(task.scope, now)) return "skip";
+        const previous = task.previousRule;
+        const restoredProfileId = previous && compatible(previous.profileId) && previous.profileId !== baseFor(task.scope)
+            ? previous.profileId : baseFor(task.scope);
+        // Persist the restored rule: previous explicit rule or base default.
+        if (previous && compatible(previous.profileId) && previous.profileId !== baseFor(task.scope)) {
+            this.rules.set(task.scope, this.ruleRecord(task.scope, previous, {
+                updatedAt: new Date(now).toISOString(), lastVerifiedAt: new Date(now).toISOString(),
+                successStreak: 0, failureStreak: 0, rolledBackFrom: task.profileId,
+                rolledBackAt: new Date(now).toISOString(), rollbackReason: task.reason,
+            }));
+        } else {
+            this.rules.delete(task.scope);
+        }
+        const existing = this.ruleRollbacks.get(task.scope);
+        const windowMs = this.options.rollbackWindowMs;
+        const inWindow = existing && now - Date.parse(existing.at) < windowMs && existing.until > 0;
+        const count = inWindow ? (existing.count ?? 0) + 1 : 1;
+        const blocked = count >= this.options.maxRuleRollbacks;
+        const until = now + (blocked ? windowMs : Math.min(windowMs, this.options.rollbackCooldownMs * count));
+        const rollback = {
+            scope: task.scope,
+            profileId: task.profileId,
+            restoredProfileId,
+            at: new Date(now).toISOString(),
+            reason: task.reason,
+            count,
+            until,
+            recovered: false,
+        };
+        this.ruleRollbacks.set(task.scope, rollback);
+        this.failureSignals.delete(task.scope);
+        this.degradationConfirm.delete(task.scope);
+        this.pendingChecks.delete(task.scope);
+        await this.queueSave();
+        this.deps.onLog("warn", `Авто-обход: правило возвращено после деградации — ${task.scope}: ${task.profileId} → ${restoredProfileId} (${task.reason})`);
+        if (blocked) this.deps.onLog("warn", `Авто-обход: достигнут лимит откатов правила ${task.scope} — повторный подбор приостановлен на ${Math.round(windowMs / 3600000)} ч`);
+        let recoveryError = null;
+        if (status.state === "running" && status.profileId === "auto") {
+            try {
+                const restored = await pm.start("auto");
+                const after = restored && restored.state ? restored : await this.currentStatus();
+                if (after.state !== "running") throw Error(after.error || "Движок не запустился");
+                const hosts = this.rollbackVerifyHosts(task.scope);
+                if (hosts.length) {
+                    await sleep(this.options.settleMs);
+                    const ok = await this.responding(hosts);
+                    rollback.recovered = ok.length === hosts.length;
+                    if (rollback.recovered) this.deps.onLog("info", `Авто-обход: сервис ${task.scope} восстановлен после возврата правила`);
+                    else this.deps.onLog("warn", `Авто-обход: правило ${task.scope} возвращено, но сервис пока не подтвердил восстановление`);
+                }
+            } catch (error) {
+                recoveryError = error instanceof Error ? error.message : String(error);
+                this.lastRestoreError = {at: new Date().toISOString(), message: recoveryError, action: "rollback", scope: task.scope};
+                this.deps.onLog("error", `Авто-обход: не удалось применить откат правила ${task.scope} — ${recoveryError}`);
+            }
+        }
+        this.ruleRollbacks.set(task.scope, rollback);
+        await this.queueSave();
+        try {
+            this.deps.onRulesChanged?.();
+            pm.emitStatus?.();
+        } catch { /* состояние обновится при следующем событии движка */ }
+        return "done";
+    }
+    async deferRollbackForVoiceOrGame(host, revision) {
+        const busyUdp = await this.deps.discordUdp?.();
+        if (this.stopped || this.deps.paused?.() || this.deps.processManager.revision !== revision) return true;
+        if (busyUdp) {
+            this.deferLog(host, "активен голос Discord");
+            this.scheduleRollbackRetry();
+            return true;
+        }
+        if (this.options.deferWhileGaming) {
+            const busyProcess = await this.detectGamingOrStreaming();
+            if (this.stopped || this.deps.paused?.() || this.deps.processManager.revision !== revision) return true;
+            if (busyProcess) {
+                this.deferLog(host, `запущена игра или стрим (${busyProcess})`);
+                this.scheduleRollbackRetry();
+                return true;
+            }
+        }
+        return false;
+    }
+    rollbackVerifyHosts(scope) {
+        if (!this.deps.loadTargets) return [];
+        const targets = this.deps.loadTargets().targets;
+        const hosts = [];
+        for (const row of targets) {
+            if (row.kind !== "https") continue;
+            let url;
+            try { url = new URL(row.url); } catch { continue; }
+            if (url.protocol !== "https:" || url.port || !isDomain(url.hostname)) continue;
+            const host = url.hostname;
+            const category = this.deps.categoryForHost?.(host);
+            if (!category || category !== row.category) continue;
+            if (scope.startsWith("site:")) {
+                const base = scope.slice(5);
+                if (host !== base && !host.endsWith(`.${base}`) && registrableDomain(host) !== base) continue;
+            } else if (scopeFor(host, category) !== scope) continue;
+            hosts.push(host);
+        }
+        if (!hosts.length && scope.startsWith("site:")) {
+            const base = scope.slice(5);
+            if (isDomain(base)) hosts.push(base);
+        }
+        return [...new Set(hosts)];
+    }
+    async verifyRules(reason, {onlyStale = false} = {}) {
+        if (this.revalidating || this.stopped || this.tuning || this.deps.paused?.()) return {checked: 0};
+        if (!this.rules.size || !this.deps.loadTargets) return {checked: 0};
+        this.revalidating = true;
+        try {
+            const now = Date.now();
+            const status = await this.currentStatus();
+            if (status.state !== "running" || status.profileId !== "auto") return {checked: 0};
+            if (!onlyStale) {
+                const controlHost = this.guardHosts("", "").find(host => {
+                    const targets = this.deps.loadTargets?.().targets ?? [];
+                    return targets.some(row => row.key === "GoogleMain" && this.targetHost(row) === host);
+                }) ?? this.guardHosts("", "")[0];
+                if (controlHost) {
+                    const control = await this.probe(controlHost);
+                    if (control.status !== "ok") {
+                        this.deps.onLog("info", `Авто-обход: ${reason} — контрольный сайт недоступен, проверка правил отложена`);
+                        return {checked: 0};
+                    }
+                }
+            }
+            let checked = 0;
+            let changed = false;
+            for (const [scope, row] of [...this.rules]) {
+                if (this.stopped || this.tuning || this.deps.paused?.()) break;
+                if (!validScope(scope)) continue;
+                const rule = this.ruleRecord(scope, row);
+                const last = Date.parse(rule.lastVerifiedAt ?? rule.at);
+                if (onlyStale && Number.isFinite(last) && now - last < this.options.ruleVerifyMs) continue;
+                const hosts = this.rollbackVerifyHosts(scope);
+                if (!hosts.length) continue;
+                checked += 1;
+                const ok = (await this.responding(hosts)).length === hosts.length;
+                rule.lastVerifiedAt = new Date().toISOString();
+                rule.updatedAt = rule.lastVerifiedAt;
+                if (ok) {
+                    rule.successStreak += 1;
+                    rule.failureStreak = 0;
+                } else {
+                    rule.successStreak = 0;
+                    rule.failureStreak += 1;
+                    if (rule.failureStreak >= 2 && !this.rollbackQueue.some(t => t.scope === scope) && !this.isRollbackBlocked(scope)) {
+                        this.queueRollback(scope, `проверка (${reason}): два сбоя подряд`, rule);
+                    }
+                }
+                this.rules.set(scope, rule);
+                changed = true;
+            }
+            if (changed) await this.queueSave();
+            if (this.rollbackQueue.length) void this.processQueue();
+            return {checked};
+        } finally {
+            this.revalidating = false;
+        }
+    }
+    async revalidateRules(reason = "вручную") {
+        const removed = this.expireRules(Date.now(), true);
+        let pruned = 0;
+        try {
+            const hosts = new Set((await this.readHosts()) ?? []);
+            for (const scope of [...this.rules.keys()]) {
+                if (scope.startsWith("site:") && !this.siteRuleActive(scope, hosts)) {
+                    this.rules.delete(scope);
+                    pruned += 1;
+                }
+            }
+        } catch { /* список может быть временно недоступен */ }
+        if (pruned) {
+            await this.queueSave();
+            this.deps.onLog("info", `Авто-обход: удалены правила для исчезнувших доменов (${pruned})`);
+            this.deps.onRulesChanged?.();
+        }
+        const result = await this.verifyRules(reason, {onlyStale: false});
+        return {removed: removed.length, pruned, checked: result.checked};
+    }
     async handleHost(host, fromReport = false) {
         const pm = this.deps.processManager;
         const revision = pm.revision;
@@ -536,9 +1213,23 @@ class AutoBypass {
         const first = await this.probe(host);
         if (this.stopped || this.deps.paused?.() || pm.revision !== revision) return;
         if (first.status === "ok") {
-            this.recordOutcome(host, { profileId: status.profileId, profileName: status.profileName, at: new Date().toISOString(), tuned: false });
-            this.deps.onLog("info", `Авто-обход: ${host} открывается через «${status.profileName ?? status.profileId ?? "текущий профиль"}»`);
-            return;
+            if (fromReport && (this.degradationConfirm.has(scope) || this.degradationConfirm.has(host))) {
+                this.degradationConfirm.delete(scope);
+                this.degradationConfirm.delete(host);
+                this.deps.onLog("warn", `Авто-обход: деградация ${host} подтверждена повторной проверкой`);
+            } else {
+                this.failureSignals.delete(scope);
+                this.recordOutcome(host, { profileId: status.profileId, profileName: status.profileName, at: new Date().toISOString(), tuned: false });
+                this.deps.onLog("info", `Авто-обход: ${host} открывается через «${status.profileName ?? status.profileId ?? "текущий профиль"}»`);
+                return;
+            }
+        }
+        if (fromReport && first.status !== "ok") {
+            const count = this.recordFailureSignal(scope, failureKind(first), Date.now());
+            if (count < 2) {
+                this.deps.onLog("info", `Авто-обход: одиночный сбой ${host} (${failureKind(first)}) — перепроверю позже`);
+                return;
+            }
         }
         if (await this.excluded(host)) {
             this.deps.onLog("info", `Авто-обход: ${host} в списке исключений, пропускаю подбор`);
@@ -548,7 +1239,7 @@ class AutoBypass {
             const busyProcess = await this.detectGamingOrStreaming();
             if (this.stopped || this.deps.paused?.() || pm.revision !== revision) return;
             if (busyProcess) {
-                this.deps.onLog("info", `Авто-обход: ${host} — подбор отложен на ${Math.round(this.options.deferRetryMs / 60000)} мин (запущен ${busyProcess})`);
+                this.deferLog(host, `запущена игра или стрим (${busyProcess})`, fromReport);
                 this.scheduleRetry(host, fromReport);
                 return;
             }
@@ -585,7 +1276,13 @@ class AutoBypass {
             return;
         }
         if (this.stopped || this.deps.paused?.() || pm.revision !== revision) return;
-        if (adaptive) await this.tuneRules(host, scope, revision, fromReport);
+        if (adaptive) {
+            if (this.deps.isAutoTuneEnabled?.() === false) {
+                this.deps.onLog("info", "Авто-обход: автоподбор правил «Авто» отключён в настройках — оставляю базовые правила");
+                return;
+            }
+            await this.tuneRules(host, scope, revision, fromReport);
+        }
         else await this.findStrategy(host, status, revision);
     }
     async pickCandidates(initialProfileId, category = null, scope = null) {
@@ -638,50 +1335,118 @@ class AutoBypass {
         }
         return ordered.slice(0, this.options.maxCandidates).map((id) => byId.get(id)).filter(Boolean);
     }
-    expireRules(now = Date.now()) {
+    expireRules(now = Date.now(), notify = false) {
+        const removed = [];
         for (const [scope,row] of this.rules) {
-            const age = now - Date.parse(row.at);
-            if (!(age >= 0 && age < RULE_TTL)) this.rules.delete(scope);
+            const age = now - Date.parse(row?.at);
+            if (!(age >= 0 && age < RULE_TTL) || typeof row?.profileId !== "string" || !compatible(row.profileId)) {
+                this.rules.delete(scope);
+                removed.push(scope);
+            }
         }
+        if (removed.length && notify) {
+            this.deps.onLog("info", `Авто-обход: истёк срок или правило несовместимо — удалено (${removed.length}): ${removed.slice(0, 4).join(", ")}`);
+            this.deps.onRulesChanged?.();
+            void this.queueSave();
+        }
+        return removed;
     }
     activeRules() {
+        if (this.deps.isAutoTuneEnabled?.() === false) return new Map();
         this.expireRules();
         return new Map([...this.rules].map(([key,row]) => [key, row.profileId]));
     }
-    // Reuse the regular history check; adding a second polling loop would double
-    // network traffic. Only configured HTTPS endpoints can schedule a trial.
-    observeReport(report) {
-        const status = this.deps.processManager.currentStatus();
-        if (this.stopped || this.deps.paused?.() || this.tuning || status.state !== "running" ||
-            status.profileId !== "auto" || Date.parse(report.startedAt) < Date.parse(status.startedAt)) return;
-        const web = report.results.filter(row => row.kind === "https" && !row.skipped);
-        const failed = web.filter(row => row.status !== "ok");
-        if (!failed.length || failed.length === web.length || (web.length >= 6 && failed.length > web.length * .6)) return;
-        const keys = new Set(failed.map(row => row.key));
-        const targets = this.deps.loadTargets().targets;
-        const eligible = [];
-        const now = Date.now();
-        for (const row of targets) {
-            if (row.kind !== "https" || !keys.has(row.key)) continue;
-            let url;
-            try { url = new URL(row.url); } catch { continue; }
-            const host = url.hostname;
-            if (url.protocol !== "https:" || url.port || !isDomain(host)) continue;
-            const category = this.deps.categoryForHost?.(host);
-            if (!category || category !== row.category) continue;
-            const scope = scopeFor(host, category);
-            if (this.queue.includes(host) || this.retryHosts.has(host) || now - (this.cooldowns.get(scope) ?? 0) < this.options.cooldownMs ||
-                now - (this.cooldowns.get(host) ?? 0) < this.options.unreachableRetryMs) continue;
-            eligible.push({scope,host,key:row.key,last:this.reportAttempts.get(scope) ?? 0});
+    isRollbackBlocked(scope, now = Date.now()) {
+        const row = this.ruleRollbacks.get(scope);
+        return !!row && Number(row.until) > now;
+    }
+    async getRuleDetails() {
+        this.expireRules();
+        let profiles = [];
+        try { profiles = await this.deps.profiles.list(); } catch { /* имена не критичны */ }
+        const names = new Map(profiles.map(p => [p.id, p.name]));
+        const rows = [];
+        for (const [scope, raw] of this.rules) {
+            const rule = this.ruleRecord(scope, raw);
+            const rollback = this.ruleRollbacks.get(scope);
+            rows.push({
+                ...rule,
+                active: true,
+                profileName: names.get(rule.profileId) ?? rule.profileId,
+                baselineProfileName: names.get(rule.baselineProfileId) ?? rule.baselineProfileId,
+                rolledBack: !!(rollback && Date.parse(rollback.at) >= Date.parse(rule.at)),
+            });
         }
-        // Rotate through failures so two consistently failing services cannot
-        // starve every entry lower down in targets.json.
-        for (const {scope,host,key} of eligible.sort((a,b) => a.last-b.last)) {
-            if (this.pendingChecks.size >= 2) break;
-            if (this.pendingChecks.has(scope)) continue;
-            this.pendingChecks.set(scope,host);
-            this.deps.onLog("info", `Авто-обход: перепроверю сбой ${key} перед подбором правила`);
+        return rows;
+    }
+    async getRuleDiagnostics() {
+        const rules = await this.getRuleDetails();
+        const rollbacks = [...this.ruleRollbacks.values()].map(row => ({...row}));
+        return {
+            autoTuneEnabled: this.deps.isAutoTuneEnabled?.() !== false,
+            rules,
+            rollbacks,
+            lastRestoreError: this.lastRestoreError,
+            udp: {
+                voice: "nimbus",
+                media: "stealth-3",
+                adaptive: false,
+                recommendation: "Голос и медиа Discord закреплены за Nimbus и Stealth III: HTTPS-проверка не измеряет UDP/QUIC, поэтому UDP-правила автоматически не меняются.",
+            },
+        };
+    }
+    async resetRules(scope) {
+        if (this.tuning) throw Error("Дождитесь завершения автоподбора правил");
+        await this.loadState();
+        if (scope !== undefined && scope !== null && !validScope(scope)) throw Error("Неверное правило");
+        const removed = [];
+        if (scope === undefined || scope === null) {
+            removed.push(...this.rules.keys());
+            this.rules.clear();
+            this.failureSignals.clear();
+            this.degradationConfirm.clear();
+            this.ruleRollbacks.clear();
+            this.rollbackQueue = [];
+        } else if (this.rules.has(scope)) {
+            this.rules.delete(scope);
+            this.failureSignals.delete(scope);
+            this.degradationConfirm.delete(scope);
+            this.ruleRollbacks.delete(scope);
+            this.rollbackQueue = this.rollbackQueue.filter(task => task.scope !== scope);
+            removed.push(scope);
         }
+        if (removed.length) {
+            const label = scope ? `правило ${scope}` : "все правила";
+            this.deps.onLog("info", `Авто-обход: ${label} сброшено пользователем`);
+            this.deps.onRulesChanged?.();
+            await this.queueSave();
+        }
+        const pm = this.deps.processManager;
+        let status = null;
+        try { status = await this.currentStatus(); } catch { status = null; }
+        if (removed.length && status && status.state === "running" && status.profileId === "auto") {
+            if (this.deps.paused?.() || await this.deps.discordUdp?.()) {
+                this.restoreRevision = pm.revision;
+                if (!this.deps.paused?.()) {
+                    this.restoreNotBefore = Date.now() + this.options.deferRetryMs;
+                    this.deferLog("сброс правил «Авто»", "активен голос Discord");
+                }
+            } else {
+                try {
+                    const restored = await pm.start("auto");
+                    const after = restored && restored.state ? restored : await this.currentStatus();
+                    if (after.state !== "running") throw Error(after.error || "Движок не запустился");
+                    this.lastRestoreError = null;
+                    this.deps.onLog("info", "Авто-обход: правила «Авто» применены без сброшенных правил");
+                } catch (error) {
+                    const message = error instanceof Error ? error.message : String(error);
+                    this.lastRestoreError = {at: new Date().toISOString(), message, action: "reset", scope: scope ?? null};
+                    this.deps.onLog("error", `Авто-обход: не удалось применить сброс правил — ${message}`);
+                }
+                try { pm.emitStatus?.(); } catch { /* необязательно */ }
+            }
+        }
+        return this.getRuleDiagnostics();
     }
     guardHosts(host, category) {
         const hosts = new Set();
@@ -703,26 +1468,37 @@ class AutoBypass {
     async restoreRules(revision) {
         const pm = this.deps.processManager;
         this.restoreRevision = null;
-        const state = pm.currentStatus();
+        const state = await this.currentStatus();
         if (this.stopped || pm.revision !== revision || state.profileId !== "auto" ||
             !["running", "error"].includes(state.state)) return;
         if (this.deps.paused?.()) {
             this.restoreRevision = revision;
             return;
         }
+        if (await this.deps.discordUdp?.()) {
+            this.restoreRevision = revision;
+            this.restoreNotBefore = Date.now() + this.options.deferRetryMs;
+            this.deferLog("правила «Авто»", "активен голос Discord");
+            return;
+        }
         try {
             const restored = await pm.start("auto");
-            if (restored.state !== "running") throw Error(restored.error || "Движок не запустился");
+            const after = restored && restored.state ? restored : await this.currentStatus();
+            if (after.state !== "running") throw Error(after.error || "Движок не запустился");
+            this.lastRestoreError = null;
             this.deps.onLog("info", "Авто-обход: возвращены прежние правила");
         } catch (error) {
-            this.deps.onLog("error", `Авто-обход: не удалось вернуть правила — ${error.message}`);
+            const message = error instanceof Error ? error.message : String(error);
+            this.lastRestoreError = {at: new Date().toISOString(), message, action: "restore"};
+            this.deps.onLog("error", `Авто-обход: не удалось вернуть правила — ${message}`);
+            try { pm.emitStatus?.(); } catch { /* необязательно */ }
         }
     }
     async deferForVoice(host, revision, fromReport) {
         const busy = await this.deps.discordUdp?.();
         if (this.stopped || this.deps.paused?.() || this.deps.processManager.revision !== revision) return true;
         if (!busy) return false;
-        this.deps.onLog("info", "Авто-обход: Discord использует UDP, смена правил отложена");
+        this.deferLog(host, "активен голос Discord", fromReport);
         this.scheduleRetry(host, fromReport);
         return true;
     }
@@ -730,24 +1506,31 @@ class AutoBypass {
         const pm = this.deps.processManager;
         const category = this.deps.categoryForHost?.(host) ?? null;
         const interrupted = () => this.stopped || this.deps.paused?.() || pm.revision !== revision;
-        this.expireRules();
+        const now = Date.now();
+        this.expireRules(now, true);
+        if (this.isRollbackBlocked(scope, now)) {
+            const until = timeLabel(this.ruleRollbacks.get(scope)?.until ?? now);
+            this.deps.onLog("info", `Авто-обход: ${host} — повторный подбор после отката приостановлен до ${until}`);
+            return;
+        }
         if (!this.rules.has(scope) && this.rules.size >= MAX_RULES) {
             this.deps.onLog("info", "Авто-обход: лимит отдельных правил достигнут, рабочие правила сохранены");
             return;
         }
-        const previous = this.rules.get(scope)?.profileId ?? baseFor(scope);
+        const previousRule = this.rules.has(scope) ? this.ruleRecord(scope, this.rules.get(scope)) : null;
+        const previous = previousRule?.profileId ?? baseFor(scope);
         const candidates = await this.pickCandidates(previous, category, scope);
         if (interrupted() || !candidates.length) return;
         const guards = this.guardHosts(host, category);
         const baseline = await this.responding([host, ...guards]);
         if (interrupted() || baseline.includes(host) || (guards.length && !baseline.length)) return;
         if (await this.deferForVoice(host, revision, fromReport) || interrupted()) return;
-        const current = pm.currentStatus();
+        const current = await this.currentStatus();
         if (current.state !== "running" || current.profileId !== "auto") return;
         this.autoTuneCount++;
         this.cooldowns.set(scope, Date.now());
         this.tuning = true;
-        pm.setHoldCleanup(true);
+        pm.setHoldCleanup?.(true);
         let revert = false;
         try {
             for (const candidate of candidates) {
@@ -760,10 +1543,20 @@ class AutoBypass {
                 // launch invalidates both the trial and any pending rollback.
                 revision = pm.revision;
                 revert = true;
-                const launched = await task;
-                if (interrupted() || launched.state !== "running") return;
+                let launched = null;
+                try {
+                    launched = await task;
+                } catch (error) {
+                    this.deps.onLog("warn", `Авто-обход: не удалось запустить «${candidate.name}» — ${error instanceof Error ? error.message : String(error)}`);
+                    break;
+                }
+                if (interrupted()) return;
+                if (!launched || launched.state !== "running") {
+                    this.deps.onLog("warn", `Авто-обход: движок не поднялся с «${candidate.name}» — возвращаю прежние правила`);
+                    break;
+                }
                 await sleep(this.options.settleMs);
-                if (interrupted() || pm.currentStatus().state !== "running") return;
+                if (interrupted() || (await this.currentStatus()).state !== "running") return;
                 const result = await this.probe(host);
                 if (interrupted()) return;
                 if (result.status !== "ok") {
@@ -773,15 +1566,30 @@ class AutoBypass {
                 await sleep(this.options.confirmMs);
                 if (interrupted()) return;
                 const confirmed = await this.responding([host, ...baseline]);
-                if (interrupted() || pm.currentStatus().state !== "running") return;
+                if (interrupted() || (await this.currentStatus()).state !== "running") return;
                 if (confirmed.length !== baseline.length + 1) {
                     this.deps.onLog("warn", `Авто-обход: «${candidate.name}» не прошёл повторную проверку ${host} и контрольных адресов`);
                     continue;
                 }
                 const at = new Date().toISOString();
-                if (candidate.id === baseFor(scope) && ["discord","youtube","googlevideo"].includes(scope)) this.rules.delete(scope);
-                else this.rules.set(scope, {profileId:candidate.id, at});
+                if (candidate.id === baseFor(scope) && DEFAULT_SCOPES.includes(scope)) this.rules.delete(scope);
+                else {
+                    const attempts = (Number.isFinite(previousRule?.attempts) ? previousRule.attempts : 0) + 1;
+                    this.rules.set(scope, this.ruleRecord(scope, {profileId: candidate.id, at}, {
+                        updatedAt: at, lastVerifiedAt: at, successStreak: 0, failureStreak: 0,
+                        baselineProfileId: previous, source: fromReport ? "report" : "learned",
+                        category, reason: `проверка ${host} (${fromReport ? "отчёт проверки" : "авто-список"})`,
+                        attempts, baselineRate: this.lastScopeRates.get(scope),
+                        hosts: scope.startsWith("site:") ? this.siteHostsFor(scope) : undefined,
+                        previousRule: previousRule ?? undefined,
+                    }));
+                }
                 this.tried.delete(scope);
+                this.failureSignals.delete(scope);
+                this.degradationConfirm.delete(scope);
+                const rollback = this.ruleRollbacks.get(scope);
+                if (rollback && rollback.until > 0)
+                    this.ruleRollbacks.set(scope, {...rollback, until: 0, count: 0, resolvedAt: at});
                 revert = false;
                 this.recordOutcome(host, {profileId:"auto", at, tuned:true, rule:candidate.id});
                 this.deps.onLog("info", `Авто-обход: ${host} · сохранено правило «${candidate.name}», профиль «Авто» остаётся активным`);
@@ -798,10 +1606,12 @@ class AutoBypass {
             try {
                 if (revert) await this.restoreRules(revision);
             } finally {
-                pm.setHoldCleanup(false);
+                pm.setHoldCleanup?.(false);
                 this.tuning = false;
-                if (["stopped", "error"].includes(pm.currentStatus().state)) await pm.runAfterStop?.();
-                pm.emitStatus();
+                let stateAfter = null;
+                try { stateAfter = await this.currentStatus(); } catch { stateAfter = null; }
+                if (stateAfter && ["stopped", "error"].includes(stateAfter.state)) await pm.runAfterStop?.();
+                try { pm.emitStatus?.(); } catch { /* необязательно */ }
             }
         }
     }

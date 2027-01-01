@@ -282,9 +282,11 @@ async function persistSettings(services, patch) {
     const current = services.store.get();
     if (quitting) throw new Error("Приложение завершает работу");
     if (patch.dnsBypass === current.dnsBypass) delete patch.dnsBypass;
+    if (patch.autoTuneRules !== undefined && patch.autoTuneRules === current.autoTuneRules) delete patch.autoTuneRules;
     if (patch.disabledCategories && JSON.stringify(patch.disabledCategories) === JSON.stringify(current.disabledCategories))
         delete patch.disabledCategories;
-    const networkChange = patch.disabledCategories !== undefined || patch.dnsBypass !== undefined;
+    const rulesToggle = patch.autoTuneRules !== undefined && patch.autoTuneRules !== current.autoTuneRules;
+    const networkChange = patch.disabledCategories !== undefined || patch.dnsBypass !== undefined || rulesToggle;
     if ((networkChange || patch.presetId !== undefined) &&
         (services.strategyTester.isRunning() || services.autoBypass.isTuning()))
         throw new Error("Дождитесь окончания автоподбора профиля");
@@ -320,15 +322,22 @@ async function persistSettings(services, patch) {
         }
     }
     const status = services.processManager.currentStatus();
-    const restartForServices = patch.disabledCategories !== undefined &&
+    if (patch.autoTuneRules !== undefined)
+        services.autoBypass?.onAutoTuneSetting?.(saved.autoTuneRules);
+    if (patch.disabledCategories !== undefined)
+        void Promise.resolve(services.autoBypass?.revalidateRules?.("настройки сервисов")).catch(() => undefined);
+    const restartForServices = (patch.disabledCategories !== undefined || rulesToggle) &&
         status.state === "running" && !services.strategyTester.isRunning() &&
-        !current.gameMode && !services.gameActive;
+        !current.gameMode && !services.gameActive &&
+        (patch.disabledCategories !== undefined || status.profileId === "auto");
     if (restartForServices) {
         const profileId = status.profileId ?? saved.presetId;
         try {
             const result = await services.processManager.start(profileId);
             if (result.state !== "running") throw Error(result.error || "Движок не запустился");
-            services.processManager.log("info", "Движок перезапущен для применения выбранных сервисов");
+            services.processManager.log("info", rulesToggle
+                ? "Движок перезапущен для применения настройки автоподбора правил"
+                : "Движок перезапущен для применения выбранных сервисов");
         }
         catch (error) {
             services.processManager.log("warn", `Не удалось перезапустить движок после смены сервисов: ${error instanceof Error ? error.message : String(error)}`);
@@ -644,6 +653,8 @@ function parseSettingsPatch(value) {
     }
     if (typeof value["dnsBypass"] === "boolean")
         patch.dnsBypass = value["dnsBypass"];
+    if (typeof value["autoTuneRules"] === "boolean")
+        patch.autoTuneRules = value["autoTuneRules"];
     if (Array.isArray(value["disabledCategories"])) {
         patch.disabledCategories = value["disabledCategories"].filter((category) => typeof category === "string");
     }
@@ -995,6 +1006,17 @@ function registerIpc(services) {
         return services.autoReaction.getState();
     });
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.autoReactionCheckNow, () => services.autoReaction.checkNow().catch(interruptedCheck));
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.autoRulesState, () => services.autoBypass.getRuleDiagnostics());
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.autoRulesCheck, async () => {
+        if (services.autoBypass.isTuning())
+            throw new Error("Дождитесь завершения автоподбора правил");
+        const report = await services.checkFull("manual", {}).catch(interruptedCheck);
+        return { ...(await services.autoBypass.getRuleDiagnostics()), checked: report ? {passed: report.passed, total: report.total} : null };
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.autoRulesReset, async (_event, rawScope) => {
+        const scope = rawScope === undefined || rawScope === null ? undefined : requireString(rawScope, "Неверное правило");
+        return services.autoBypass.resetRules(scope);
+    });
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.routerStatus, () => services.routerManager.getStatus());
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.routerTest, () => services.routerManager.getStatus({ force: true }));
     electron_1.ipcMain.handle(ipcChannels_1.IpcChannels.routerToggle, (_event, desired) => {
@@ -1041,6 +1063,7 @@ async function bootstrap() {
         imagesAbsent: images => servicesRef?.imagesAbsent?.(images),
         getSettings: () => servicesRef?.gameActive ? {...store.get(),gameMode:true} : store.get(),
         getAutoRules: () => servicesRef?.autoBypass.activeRules(),
+        getAutoRuleHosts: (choices, trialScope) => servicesRef?.autoBypass?.siteHostsByScope(choices, trialScope),
         getDisabledCategories: () => store.get().disabledCategories,
         prepare: () => {
             const repaired = listManager.ensureUserFiles();
@@ -1199,6 +1222,7 @@ async function bootstrap() {
         healthCheck,
         dnsBypass,
         dnsBypassEnabled: () => store.get().dnsBypass,
+        isAutoTuneEnabled: () => store.get().autoTuneRules !== false,
         resolveDoh: (host, timeoutMs) => (0, dohResolver_1.resolveViaDoh)(host, timeoutMs),
         categoryForHost,
         loadTargets: loadEnabledTargets,

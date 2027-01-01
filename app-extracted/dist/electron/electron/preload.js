@@ -176,6 +176,11 @@ const api = {
         checkNow: () => checkReport(ipcChannels_1.IpcChannels.autoReactionCheckNow),
         onAction: (callback) => subscribe(ipcChannels_1.IpcChannels.autoReactionEvent, callback),
     },
+    autoRules: {
+        list: () => invoke(ipcChannels_1.IpcChannels.autoRulesState),
+        checkNow: () => invoke(ipcChannels_1.IpcChannels.autoRulesCheck),
+        reset: (scope) => invoke(ipcChannels_1.IpcChannels.autoRulesReset, scope),
+    },
     router: {
         status: () => invoke(ipcChannels_1.IpcChannels.routerStatus),
         test: () => invoke(ipcChannels_1.IpcChannels.routerTest),

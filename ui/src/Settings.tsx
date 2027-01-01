@@ -10,6 +10,7 @@ const switches=[
   ["closeToTray",t("Закрывать в трей","Close to tray")],
   ["autoStart",t("Запускать вместе с Windows","Start with Windows")],
   ["autoStartEngine",t("Включать движок при запуске","Start engine on launch")],
+  ["autoTuneRules",t("Автоподбор правил „Авто“","Auto-tune “Auto” rules")],
   ["dnsBypass",t("Обходить DNS-подмену через DoH/NRPT","Bypass DNS spoofing via DoH/NRPT")]
 ] as const;
 const time=(value:string|null)=>value?new Date(value).toLocaleString():"—";
@@ -47,6 +48,7 @@ export default function Settings({paused}:{paused:boolean}){
         {profiles.map(p=><option value={p.id} key={p.id}>{p.name}</option>)}
       </select></label>
       {switches.map(([key,title])=><label key={key}>{title}<input type="checkbox" checked={!!draft[key]} disabled={busy||key==="autoStart"&&info?.portable} onChange={e=>setPatch({...patch,[key]:e.target.checked})}/></label>)}
+      <small>{t("При выключенном автоподборе профиль «Авто» использует только базовые правила.","When off, the Auto profile uses only the base rules.")}</small>
       <small>{t("Для доменов из config/dns-bypass.json движок временно добавляет записи в hosts и правила NRPT. Адреса запрашиваются через AdGuard, Cloudflare и Google DoH. При остановке движка приложение удаляет временные записи.","For domains in config/dns-bypass.json, the engine adds temporary hosts entries and NRPT rules. Addresses are requested through AdGuard, Cloudflare and Google DoH. The app removes these entries when the engine stops.")}</small>
       <label>{t("Тайм-аут проверки, с","Check timeout, s")}<input type="number" disabled={busy} required min={1} max={30} step={0.001} value={draft.healthTimeoutMs/1000} onChange={e=>setPatch({...patch,healthTimeoutMs:Math.round(+e.target.value*1000)})}/></label>
       <h2>{t("Сервисы на главной","Services on the home page")}</h2>

@@ -195,6 +195,7 @@ var DnsBypass = class {
   applied = false;
   // Always check for a previous crash on startup, and retry after errors.
   nrptNeedsCleanup = true;
+  hostsNeedsCleanup = true;
   nrptKey = null;
   revision = 0;
   queue = Promise.resolve();
@@ -321,6 +322,43 @@ var DnsBypass = class {
           }
         }
       }
+    });
+  }
+  /** Перепроверить динамические домены через DoH и убрать протухшие/недоступные. */
+  revalidateDynamic() {
+    const revision = this.revision;
+    return this.enqueue(async () => {
+      if (!this.dynamicDomains.size) return { checked: 0, removed: [] };
+      const controller = new AbortController();
+      this.lookupController = controller;
+      const domains = [...this.dynamicDomains];
+      const removed = [];
+      let cursor = 0;
+      try {
+        const workers = Array.from({ length: Math.min(6, domains.length) }, async () => {
+          while (cursor < domains.length && !controller.signal.aborted && revision === this.revision) {
+            const domain = domains[cursor++];
+            try {
+              const addresses = await this.resolveDoh(domain, 2500, controller.signal);
+              if (!Array.isArray(addresses) || !addresses.some((ip) => import_node_net2.default.isIPv4(ip))) removed.push(domain);
+            } catch (error) {
+              if (controller.signal.aborted || error?.name === "AbortError") return;
+              removed.push(domain);
+            }
+          }
+        });
+        await Promise.all(workers);
+      } finally {
+        if (this.lookupController === controller) this.lookupController = null;
+      }
+      if (revision !== this.revision || controller.signal.aborted) return { checked: 0, removed: [] };
+      const gone = removed.filter((domain) => this.dynamicDomains.has(domain));
+      for (const domain of gone) this.dynamicDomains.delete(domain);
+      if (!gone.length) return { checked: domains.length, removed: [] };
+      await this.saveDynamic();
+      this.onLog("info", `DNS-\u043E\u0431\u0445\u043E\u0434: \u0443\u0434\u0430\u043B\u0435\u043D\u044B \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u043D\u044B\u0435 \u0434\u0438\u043D\u0430\u043C\u0438\u0447\u0435\u0441\u043A\u0438\u0435 \u0434\u043E\u043C\u0435\u043D\u044B (${gone.length}): ${gone.slice(0, 5).join(", ")}${gone.length > 5 ? "\u2026" : ""}`);
+      if (this.isEnabled()) await this.applyNow(revision);
+      return { checked: domains.length, removed: gone };
     });
   }
   /** Добавить домены в динамический DNS-обход (переживают перезапуск приложения). */
@@ -461,13 +499,12 @@ var DnsBypass = class {
     if (revision !== this.revision) return;
     const nextDynamicResolved = /* @__PURE__ */ new Map();
     for (const item of resolved) {
-      let ipv4 = item.addresses.filter((address) => import_node_net2.default.isIPv4(address));
-      if (ipv4.length === 0 && this.dynamicDomains.has(item.domain)) {
-        ipv4 = this.dynamicResolved.get(item.domain) ?? [];
-      }
+      const ipv4 = item.addresses.filter((address) => import_node_net2.default.isIPv4(address));
       if (this.dynamicDomains.has(item.domain) && ipv4.length > 0) {
         nextDynamicResolved.set(item.domain, ipv4.slice(0, MAX_IPS_PER_DOMAIN));
       }
+      // Do not pin a previously resolved address when DoH now rejects every
+      // answer (expired CDN address, invalid TLS certificate or outage).
       for (const ip of ipv4.slice(0, MAX_IPS_PER_DOMAIN)) entries.push(`${ip} ${item.domain}`);
     }
     let hostsApplied = false;
@@ -498,6 +535,7 @@ var DnsBypass = class {
         );
     }
     this.dynamicResolved = hostsApplied ? nextDynamicResolved : new Map();
+    this.hostsNeedsCleanup = hostsApplied;
     this.applied = hostsApplied || nrptApplied;
     this.appliedCategories = this.applied ? categories : null;
     if (hostsChanged || this.nrptKey !== previousKey) await this.flushDns();
@@ -556,6 +594,7 @@ var DnsBypass = class {
     try {
       if (this.nrptNeedsCleanup) changed = await this.clearNrpt();
     } catch (error) {
+      this.nrptNeedsCleanup = true;
       this.onLog(
         "warn",
         `DNS-\u043E\u0431\u0445\u043E\u0434: \u043D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0443\u0434\u0430\u043B\u0438\u0442\u044C \u043F\u0440\u0430\u0432\u0438\u043B\u0430 NRPT \u2014 ${error instanceof Error ? error.message : String(error)}`
@@ -563,14 +602,17 @@ var DnsBypass = class {
     }
     try {
       const original = await (0, import_promises.readFile)(this.hostsPath, "latin1");
-      if (original.includes(BLOCK_START)) {
+      if (this.hostsNeedsCleanup || original.includes(BLOCK_START)) {
         const cleaned = stripManagedBlock(original);
         if (cleaned !== original) {
           await this.writeHosts(cleaned, original);
           changed = true;
         }
       }
+      this.hostsNeedsCleanup = false;
     } catch (error) {
+      // Keep the flag set so the next stop/startup retries the cleanup.
+      this.hostsNeedsCleanup = true;
       this.onLog(
         "warn",
         `DNS-\u043E\u0431\u0445\u043E\u0434: \u043D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043E\u0447\u0438\u0441\u0442\u0438\u0442\u044C hosts \u2014 ${error instanceof Error ? error.message : String(error)}`
@@ -601,7 +643,7 @@ var DnsBypass = class {
       }
       await sleep(150 * (attempt + 1));
     }
-    throw lastError instanceof Error ? lastError : new Error("hosts write failed");
+    throw new Error(`hosts write failed${lastError instanceof Error ? `: ${lastError.message}` : ""}`);
   }
   async flushDns() {
     if (!this.systemDns) return;

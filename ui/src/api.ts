@@ -22,7 +22,10 @@ export type Point = { at:string; engineRunning:boolean; passed:number; total:num
 export type Info = {isAdmin:boolean;engineReady:boolean;version:string;platform:string;isPackaged:boolean;engineDir:string;emergencyHotkey:string;portable:boolean};
 export type Period={days:number;count:number;total:number;passed:number;avgLatencyMs:number|null};
 export type EngineStatus={state:string;profileId?:string;profileName?:string;autoRules?:Record<string,string>;error?:string;startedAt?:string;uptimeMs?:number;driver:{filePresent:boolean;serviceState?:string};duplicatePids:number[]};
-export type SettingsData={presetId:string;minimizeToTray:boolean;closeToTray:boolean;autoStart:boolean;autoStartEngine:boolean;dnsBypass:boolean;disabledCategories:string[];healthTimeoutMs:number};
+export type SettingsData={presetId:string;minimizeToTray:boolean;closeToTray:boolean;autoStart:boolean;autoStartEngine:boolean;dnsBypass:boolean;autoTuneRules?:boolean;disabledCategories:string[];healthTimeoutMs:number};
+export type AutoRuleInfo={scope:string;category?:string|null;profileId:string;profileName:string;baselineProfileId:string;baselineProfileName?:string;at:string;updatedAt:string;lastVerifiedAt:string;successStreak:number;failureStreak:number;source:string;reason:string;attempts:number;rolledBack?:boolean;rolledBackFrom?:string;rolledBackAt?:string;active?:boolean;hosts?:string[]};
+export type AutoRollback={scope:string;profileId:string;restoredProfileId:string;at:string;reason:string;count:number;until:number;recovered:boolean};
+export type AutoRulesDiagnostics={autoTuneEnabled:boolean;rules:AutoRuleInfo[];rollbacks:AutoRollback[];lastRestoreError?:{at:string;message:string;action?:string;scope?:string|null}|null;udp?:{voice:string;media:string;adaptive:boolean;recommendation:string};checked?:{passed:number;total:number}|null};
 export type ServiceTarget={key:string;category:string;kind:"https"|"ping";url?:string;host?:string};
 export type TikTokState={phase:"off"|"starting"|"connected"|"error";enabled:boolean;country:string|null;countryName:string|null;latencyMs:number|null;poolSize:number;checked:number;error:string|null;updatedAt:string};
 export type ProfileTestReport={startedAt:string;finishedAt:string;cancelled:boolean;results:Score[]};
@@ -52,6 +55,7 @@ type API = {
     openFolder:(folder:"lists"|"engine"|"project")=>Promise<void>;release:()=>Promise<Release>;openExternal:(url:string)=>Promise<void>};
   settings:{get:()=>Promise<SettingsData>;save:(patch:Partial<SettingsData>)=>Promise<SettingsData>;onChange:(fn:(data:SettingsData)=>void)=>Off};
   autoReaction:{onAction:(fn:(message:string)=>void)=>Off;state:()=>Promise<ReactionState>;configure:(patch:Reaction)=>Promise<ReactionState>;checkNow:()=>Promise<Report|null>};
+  autoRules:{list:()=>Promise<AutoRulesDiagnostics>;checkNow:()=>Promise<AutoRulesDiagnostics|null>;reset:(scope?:string)=>Promise<AutoRulesDiagnostics>};
   process:{status:(waitForDriver?:boolean)=>Promise<EngineStatus>;cleanup:()=>Promise<{actions:string[];status:EngineStatus}>;onStatus:(fn:(status:EngineStatus)=>void)=>Off};
   targets:{list:()=>Promise<{targets:ServiceTarget[]}>};
   logs:{list:(limit:number)=>Promise<{entries:LogEntry[]}>;clear:()=>Promise<void>;onEntry:(fn:(row:LogEntry)=>void)=>Off;

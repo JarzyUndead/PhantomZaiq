@@ -1,5 +1,5 @@
 import {useEffect,useMemo,useRef,useState} from "react";
-import {api,type Check,type CheckProgress,type EngineStatus,type Info,type LogEntry,type Report} from "./api";
+import {api,type AutoRulesDiagnostics,type Check,type CheckProgress,type EngineStatus,type Info,type LogEntry,type Report} from "./api";
 import {t} from "./language";
 
 const limit=400;
@@ -29,14 +29,16 @@ export default function Diagnostics({mini}:{mini:boolean}){
   const [host,setHost]=useState(""),[site,setSite]=useState<Check>(),[report,setReport]=useState<Report>();
   const [message,setMessage]=useState(""),[busy,setBusy]=useState(false);
   const [progress,setProgress]=useState<CheckProgress|null>(null);
+  const [autoRules,setAutoRules]=useState<AutoRulesDiagnostics>();
   async function run(task:()=>Promise<void>){
     setBusy(true);setMessage("");
     try{await task()}catch(e){setMessage(String(e))}finally{setBusy(false)}
   }
   async function refresh(){
-    const [app,state,config,files]=await Promise.all([api.app.info(),api.process.status(true),api.targets.list(),api.lists.list()]);
+    const [app,state,config,files,rules]=await Promise.all([api.app.info(),api.process.status(true),api.targets.list(),api.lists.list(),api.autoRules.list().catch(()=>undefined)]);
     setInfo(app);setStatus(state);setTargets(config.targets.length);
     setLists([files.filter(f=>f.exists).length,files.length]);
+    if(rules&&typeof rules==="object"&&Array.isArray(rules.rules))setAutoRules(rules);
   }
   async function refreshLog(){
     const id=++logRequest.current;
@@ -85,16 +87,42 @@ export default function Diagnostics({mini}:{mini:boolean}){
     await navigator.clipboard.writeText(text.join("\r\n"));
     setMessage(t("Отчёт скопирован","Report copied"));
   });
+  const rules=Array.isArray(autoRules?.rules)?autoRules.rules:[];
+  const rollbacks=Array.isArray(autoRules?.rollbacks)?autoRules.rollbacks:[];
+  const scopeLabel=(key:string)=>({discord:"Discord",youtube:"YouTube",googlevideo:"Googlevideo (YouTube)"} as Record<string,string>)[key]??key;
+  const applyDiagnostics=(next?:AutoRulesDiagnostics|null)=>{if(next&&Array.isArray(next.rules))setAutoRules(next)};
+  const when=(value?:string)=>value?new Date(value).toLocaleString():"—";
+  const refreshRules=async()=>{applyDiagnostics(await api.autoRules.list());await refresh();await refreshLog()};
   return <div className="editor" data-locked={busy}>
     <section className="pz-panel">
       <h2>{t("Состояние системы","System status")}</h2>
       <p>{[status?.state,status?.profileName,status?.uptimeMs&&`${Math.floor(status.uptimeMs/1000)} s`].filter(Boolean).join(" · ")}</p>
-      {status?.state==="running"&&status.autoRules&&Object.keys(status.autoRules).length>0&&<details>
+      {(status?.state==="running"&&status.autoRules&&Object.keys(status.autoRules).length>0||rules.length>0)&&<details>
         <summary>{t("Правила HTTPS в «Авто»","Auto HTTPS rules")}</summary>
-        {Object.entries(status.autoRules).map(([key,name])=><div className="editor-row" key={key}>
-          <span>{({discord:"Discord",youtube:"YouTube",googlevideo:"Googlevideo (YouTube)"} as Record<string,string>)[key]??key}</span>
+        {rules.length>0?rules.map(rule=><div className="editor-row" key={rule.scope}>
+          <span>{rule.scope.startsWith("site:")?rule.scope:scopeLabel(rule.scope)} · {rule.profileName}{rule.rolledBack?` · ${t("откат","rolled back")}`:""}</span>
+          <span>{rule.source} · {t("проверено","verified")}: {when(rule.lastVerifiedAt)} · ✓{rule.successStreak} ✗{rule.failureStreak}</span>
+          <small>{rule.reason} · {t("применено","applied")}: {when(rule.at)}{rule.rolledBackFrom?` · ${t("возвращено с","reverted from")} ${rule.rolledBackFrom}`:""}</small>
+          <button className="pz-btn" disabled={busy} onClick={()=>run(async()=>{
+            if(!confirm(t("Сбросить правило и вернуть базовый пресет?","Reset this rule and restore the base preset?")))return;
+            applyDiagnostics(await api.autoRules.reset(rule.scope));await refreshRules();
+          })}>{t("Сбросить правило","Reset rule")}</button>
+        </div>):Object.entries(status?.autoRules??{}).map(([key,name])=><div className="editor-row" key={key}>
+          <span>{scopeLabel(key)}</span>
           <span>{name}</span>
         </div>)}
+        {rules.length>0&&<div className="pz-btn-row">
+          <button className="pz-btn" disabled={busy} onClick={()=>run(async()=>{
+            applyDiagnostics(await api.autoRules.checkNow());await refreshRules();
+          })}>{t("Проверить сейчас","Check now")}</button>
+          <button className="pz-btn" disabled={busy} onClick={()=>run(async()=>{
+            if(!confirm(t("Сбросить все правила «Авто» и вернуть базовые пресеты?","Reset all Auto rules and restore the base presets?")))return;
+            applyDiagnostics(await api.autoRules.reset());await refreshRules();
+          })}>{t("Сбросить все правила „Авто“","Reset all Auto rules")}</button>
+        </div>}
+        {rollbacks.map(row=><small key={`rollback-${row.scope}-${row.at}`}>{t("Откат","Rollback")}: {row.scope} · {row.profileId} → {row.restoredProfileId} · {when(row.at)} · {row.reason}{row.recovered?` · ${t("сервис восстановлен","service recovered")}`:""}</small>)}
+        {autoRules?.lastRestoreError&&<p role="alert">{t("Ошибка применения правил","Rule apply error")}: {autoRules.lastRestoreError.message}</p>}
+        {autoRules?.udp&&<small>{autoRules.udp.recommendation}</small>}
         <small>{t("Проверяется ответ HTTPS. Голос Discord и воспроизведение видео нужно проверить в самих сервисах.","Checks HTTPS responses. Test Discord voice and video playback in the apps.")}</small>
       </details>}
       {status?.error&&<p role="alert">{status.error}</p>}

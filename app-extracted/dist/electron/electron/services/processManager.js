@@ -112,6 +112,7 @@ class ProcessManager {
         this.getSettings = options.getSettings ?? null;
         this.getDisabledCategories = options.getDisabledCategories ?? null;
         this.getAutoRules = options.getAutoRules;
+        this.getAutoRuleHosts = options.getAutoRuleHosts ?? null;
         this.imagesAbsent = options.imagesAbsent;
         this.onBeforeStart = options.onBeforeStart ?? null;
         this.onAfterStop = options.onAfterStop ?? null;
@@ -205,9 +206,11 @@ class ProcessManager {
     }
     async startNow(profileId, signal, trial) {
         // Validate a temporary combination before interrupting the working engine.
+        const autoChoices = trial?.choices ?? this.getAutoRules?.();
         const plan = await this.profiles.resolve(profileId, profileId === "auto" ? {
             disabled:this.getDisabledCategories?.() ?? [],
-            choices:trial?.choices ?? this.getAutoRules?.(), trial:trial?.scope
+            choices:autoChoices, trial:trial?.scope,
+            hostsByScope: trial?.hostsByScope ?? this.getAutoRuleHosts?.(autoChoices, trial?.scope),
         } : undefined);
         const args = this.buildArgs(plan.args);
         // Leave space for the executable, quotes, separators and trailing NUL.
@@ -268,6 +271,11 @@ class ProcessManager {
         if (signal.aborted) return this.snapshot();
         await this.runBeforeStart(signal);
         if (signal.aborted) return this.snapshot();
+        // Never launch with a stale driver service from a previous crash or
+        // the other driver build (WinDivert vs NetFltr01).
+        if (!this.holdCleanup)
+            await this.stopWinDivertService();
+        if (signal.aborted) return this.snapshot();
         this.appendLog("info", "system", `Запуск: ${plan.profile.name} (${plan.preset.id}), аргументов: ${args.length}${stealth ? " (скрытый драйвер)" : ""}`);
         this.presetId = plan.preset.id;
         this.presetName = plan.preset.name;
@@ -327,6 +335,7 @@ class ProcessManager {
         });
         if (!await launched) {
             await this.runAfterStop();
+            await this.stopWinDivertService();
             return this.snapshot();
         }
         if (this.child !== child || signal.aborted) return this.snapshot();
@@ -550,9 +559,21 @@ class ProcessManager {
             if (this.driverQuery !== query) return;
             const serviceState = rows.some(row => row.running) ? "running"
                 : rows.some(row => row.found) ? "stopped" : "absent";
-            this.driver = { filePresent, serviceState, stealthAvailable };
+            const services = rows.map((row, index) => ({
+                name: DRIVER_SERVICES[index] ?? String(index),
+                state: row.running ? "running" : row.found ? "stopped" : "absent",
+            }));
+            const conflicts = [];
+            const running = rows.map(row => row.running === true);
+            if (running.every(Boolean)) conflicts.push("both_drivers_running");
+            if (this.state !== "running" && running.some(Boolean)) conflicts.push("foreign_driver_running");
+            if (this.state === "running" && this.stealthActive && running[0]) conflicts.push("windivert_while_stealth");
+            if (this.state === "running" && !this.stealthActive && running[1]) conflicts.push("stealth_while_original");
+            this.driver = { filePresent, serviceState, stealthAvailable, stealthActive: this.stealthActive === true, services, conflicts };
             if (filePresent !== previous.filePresent || serviceState !== previous.serviceState ||
-                stealthAvailable !== previous.stealthAvailable) this.onStatus(this.snapshot());
+                stealthAvailable !== previous.stealthAvailable ||
+                JSON.stringify(services) !== JSON.stringify(previous.services) ||
+                JSON.stringify(conflicts) !== JSON.stringify(previous.conflicts)) this.onStatus(this.snapshot());
         }).finally(() => {
             if (this.driverQuery === query) this.driverQuery = undefined;
         });

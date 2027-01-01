@@ -19,6 +19,7 @@ exports.DEFAULT_SETTINGS = {
     quiet: false,
     stealthDriver: false,
     dnsBypass: true,
+    autoTuneRules: true,
     disabledCategories: [],
     healthTimeoutMs: 4000,
     autoReaction: {
@@ -126,6 +127,7 @@ function mergePatch(base, patch) {
         quiet: typeof patch.quiet === "boolean" ? patch.quiet : base.quiet,
         stealthDriver: typeof patch.stealthDriver === "boolean" ? patch.stealthDriver : base.stealthDriver,
         dnsBypass: typeof patch.dnsBypass === "boolean" ? patch.dnsBypass : base.dnsBypass,
+        autoTuneRules: typeof patch.autoTuneRules === "boolean" ? patch.autoTuneRules : base.autoTuneRules,
         disabledCategories: patch.disabledCategories !== undefined ? normalizeDisabledCategories(patch.disabledCategories) : [...base.disabledCategories],
         healthTimeoutMs: clamp(patch.healthTimeoutMs ?? base.healthTimeoutMs, 1000, 30000),
         autoReaction: mergeAutoReaction(base.autoReaction, patch.autoReaction ?? {}),
@@ -144,6 +146,7 @@ function normalizeSettings(value) {
         quiet: record.quiet === true,
         stealthDriver: typeof record["stealthDriver"] === "boolean" ? record["stealthDriver"] : undefined,
         dnsBypass: typeof record["dnsBypass"] === "boolean" ? record["dnsBypass"] : undefined,
+        autoTuneRules: typeof record["autoTuneRules"] === "boolean" ? record["autoTuneRules"] : undefined,
         disabledCategories: Array.isArray(record["disabledCategories"]) ? normalizeDisabledCategories(record["disabledCategories"]) : undefined,
         healthTimeoutMs: typeof record["healthTimeoutMs"] === "number" ? record["healthTimeoutMs"] : undefined,
         autoReaction: {

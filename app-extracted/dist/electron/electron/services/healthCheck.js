@@ -13,11 +13,32 @@ const MAX_CONCURRENCY = 32;
 function clamp(value, min, max) {
     return Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : min;
 }
+function classifyFailure(error) {
+    const message = error instanceof Error ? error.message : String(error ?? "");
+    const code = typeof error?.code === "string" ? error.code : "";
+    const text = `${code} ${message}`;
+    if (error?.name === "AbortError" || error?.name === "TimeoutError" || error?.killed ||
+        /timeout|таймаут|ETIMEDOUT/i.test(text)) return "timeout";
+    if (/ENOTFOUND|EAI_AGAIN|ENODATA|ERR_NAME_NOT_RESOLVED|getaddrinfo/i.test(text)) return "dns";
+    if (/ERR_SSL|ERR_TLS|EPROTO|CERT|SSL routines|certificate|handshake|socket hang up/i.test(text)) return "tls";
+    if (/ECONNREFUSED|ECONNRESET|ECONNABORTED|EPIPE|ECONNCLOSED/i.test(text)) return "tcp";
+    if (/ENETUNREACH|EHOSTUNREACH|ENETDOWN|ENETRESET|EADDRNOTAVAIL|network is unreachable|no route/i.test(text)) return "network";
+    return "network";
+}
+function classifyHttpStatus(status) {
+    if (!Number.isFinite(status) || status <= 0) return "network";
+    // Policy answers (DPI/geo/bot pages) are failures, but not proof of a
+    // DPI block until confirmed by a second observation.
+    if (status === 401 || status === 403 || status === 407 || status === 429 || status === 451) return "policy";
+    if (status === 511) return "captive";
+    if (status >= 500) return "http";
+    return null;
+}
 function failure(error) {
     const message = error instanceof Error ? error.message : String(error);
-    const timeout = error?.name === "AbortError" || error?.name === "TimeoutError" ||
-        error?.killed || /timeout|таймаут|ETIMEDOUT/i.test(message);
-    return {status:timeout ? "timeout" : "fail", latencyMs:null, httpStatus:null, error:timeout ? "таймаут" : message};
+    const type = classifyFailure(error);
+    const timeout = type === "timeout";
+    return {status:timeout ? "timeout" : "fail", latencyMs:null, ttfbMs:null, httpStatus:null, failureType:type, error:timeout ? "таймаут" : message};
 }
 
 // Supply the OS answers directly to the socket, preserving all address
@@ -155,7 +176,7 @@ class HealthCheck {
             // current system DNS. Never redirect a failed trial via DoH.
             const lookup = fixed ? createFixedLookup(fixed, net.isIP(fixed) || 4)
                 : fresh ? undefined : createLookup(this.resolveDoh, timeoutMs, requestSignal);
-            const httpStatus = await new Promise((resolve, reject)=>{
+            const outcome = await new Promise((resolve, reject)=>{
                 const request = transport.request({
                     protocol:parsed.protocol, hostname, port:parsed.port || (transport===http ? 80 : 443),
                     path:parsed.pathname+parsed.search, method:"GET", lookup, signal:requestSignal,
@@ -163,14 +184,19 @@ class HealthCheck {
                     headers:{"user-agent":"Zaiq/0.1", accept:"*/*"}
                 }, response=>{
                     const code = response.statusCode ?? 0;
+                    const ttfbMs = Date.now()-started;
                     response.destroy();
-                    resolve(code);
+                    resolve({code, ttfbMs});
                 });
                 request.on("error", reject);
                 request.end();
             });
-            return {status:httpStatus>0 ? "ok" : "fail", latencyMs:Date.now()-started, httpStatus,
-                error:httpStatus>0 ? null : "нет HTTP-ответа"};
+            const httpStatus = outcome.code;
+            const failureType = httpStatus > 0 ? classifyHttpStatus(httpStatus) : "network";
+            const ok = httpStatus > 0 && failureType === null;
+            return {status:ok ? "ok" : "fail", latencyMs:Date.now()-started,
+                ttfbMs:outcome.ttfbMs, httpStatus, failureType,
+                error:ok ? null : httpStatus<=0 ? "нет HTTP-ответа" : `HTTP ${httpStatus}`};
         } catch (error) { return failure(error); }
     }
     async ping(host, timeoutMs, signal) {
@@ -178,8 +204,8 @@ class HealthCheck {
         try {
             await execFileAsync("ping", ["-n", "1", "-w", String(timeoutMs), host],
                 {windowsHide:true, timeout:timeoutMs+1000, signal});
-            return {status:"ok", latencyMs:Date.now()-started, httpStatus:null, error:null};
+            return {status:"ok", latencyMs:Date.now()-started, ttfbMs:null, httpStatus:null, failureType:null, error:null};
         } catch (error) { return failure(error); }
     }
 }
-module.exports = {HealthCheck, DEFAULT_CONCURRENCY};
+module.exports = {HealthCheck, DEFAULT_CONCURRENCY, classifyFailure, classifyHttpStatus, failure};

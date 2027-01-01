@@ -380,6 +380,120 @@
       "category": "canva",
       "kind": "https",
       "url": "https://www.canva.com/"
+    },
+    {
+      "key": "AIChatGPT",
+      "category": "ai",
+      "kind": "https",
+      "url": "https://chatgpt.com"
+    },
+    {
+      "key": "AIClaude",
+      "category": "ai",
+      "kind": "https",
+      "url": "https://claude.ai"
+    },
+    {
+      "key": "AIPerplexity",
+      "category": "ai",
+      "kind": "https",
+      "url": "https://www.perplexity.ai"
+    },
+    {
+      "key": "AIGemini",
+      "category": "ai",
+      "kind": "https",
+      "url": "https://gemini.google.com"
+    },
+    {
+      "key": "NetflixWeb",
+      "category": "netflix",
+      "kind": "https",
+      "url": "https://www.netflix.com"
+    },
+    {
+      "key": "SpotifyWeb",
+      "category": "spotify",
+      "kind": "https",
+      "url": "https://open.spotify.com"
+    },
+    {
+      "key": "SpotifyAPI",
+      "category": "spotify",
+      "kind": "https",
+      "url": "https://api.spotify.com"
+    },
+    {
+      "key": "PrimeVideo",
+      "category": "primevideo",
+      "kind": "https",
+      "url": "https://www.primevideo.com"
+    },
+    {
+      "key": "DisneyPlus",
+      "category": "disneyplus",
+      "kind": "https",
+      "url": "https://www.disneyplus.com"
+    },
+    {
+      "key": "ProtonWeb",
+      "category": "proton",
+      "kind": "https",
+      "url": "https://proton.me"
+    },
+    {
+      "key": "ProtonMail",
+      "category": "proton",
+      "kind": "https",
+      "url": "https://mail.proton.me"
+    },
+    {
+      "key": "MicrosoftWeb",
+      "category": "microsoft",
+      "kind": "https",
+      "url": "https://www.microsoft.com"
+    },
+    {
+      "key": "OutlookWeb",
+      "category": "microsoft",
+      "kind": "https",
+      "url": "https://outlook.live.com"
+    },
+    {
+      "key": "MicrosoftTeams",
+      "category": "microsoft",
+      "kind": "https",
+      "url": "https://teams.microsoft.com"
+    },
+    {
+      "key": "ICloudWeb",
+      "category": "icloud",
+      "kind": "https",
+      "url": "https://www.icloud.com"
+    },
+    {
+      "key": "AppleMain",
+      "category": "icloud",
+      "kind": "https",
+      "url": "https://www.apple.com"
+    },
+    {
+      "key": "PlayStation",
+      "category": "playstation",
+      "kind": "https",
+      "url": "https://www.playstation.com"
+    },
+    {
+      "key": "Xbox",
+      "category": "xbox",
+      "kind": "https",
+      "url": "https://www.xbox.com"
+    },
+    {
+      "key": "Nintendo",
+      "category": "nintendo",
+      "kind": "https",
+      "url": "https://www.nintendo.com"
     }
   ],
   "lists": {

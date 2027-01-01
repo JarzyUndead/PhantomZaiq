@@ -1395,8 +1395,8 @@ test("full checks bound concurrency, keep configured order and include the last 
   };
   const report=await checker.check({targets});
   assert.equal(peak,16);
-  assert.equal(report.total,63);
-  assert.equal(report.passed,62);
+  assert.equal(report.total,82);
+  assert.equal(report.passed,81);
   assert.deepEqual(report.results.map(r=>r.key),targets.map(t=>t.key));
   peak=0;
   const subset=await checker.check({targets},{targetKeys:targets.slice(0,5).map(t=>t.key),concurrency:2});
@@ -1532,4 +1532,604 @@ test("router settings saved at the same time keep both edits", async t => {
   await loaded.load();
   assert.equal(loaded.getPublicConfig().host, "router.example");
   assert.equal(loaded.getPublicConfig().port, 2222);
+});
+
+test("health checks classify DNS, TCP, TLS, timeout, policy, captive and HTTP failures", async t => {
+  const {classifyFailure, classifyHttpStatus, failure, HealthCheck} = service("healthCheck");
+  assert.equal(classifyFailure(Object.assign(Error("x"), {code:"ENOTFOUND"})), "dns");
+  assert.equal(classifyFailure(Object.assign(Error("x"), {code:"EAI_AGAIN"})), "dns");
+  assert.equal(classifyFailure(Object.assign(Error("x"), {code:"ECONNRESET"})), "tcp");
+  assert.equal(classifyFailure(Object.assign(Error("x"), {code:"ERR_SSL_WRONG_VERSION_NUMBER"})), "tls");
+  assert.equal(classifyFailure(Object.assign(Error("x"), {name:"AbortError"})), "timeout");
+  assert.equal(classifyFailure(Object.assign(Error("x"), {code:"ENETUNREACH"})), "network");
+  assert.equal(classifyHttpStatus(403), "policy");
+  assert.equal(classifyHttpStatus(429), "policy");
+  assert.equal(classifyHttpStatus(451), "policy");
+  assert.equal(classifyHttpStatus(503), "http");
+  assert.equal(classifyHttpStatus(511), "captive");
+  assert.equal(classifyHttpStatus(204), null);
+  assert.equal(classifyHttpStatus(404), null);
+  const timedOut = failure(Object.assign(Error("x"), {name:"AbortError"}));
+  assert.equal(timedOut.status, "timeout");
+  assert.equal(timedOut.failureType, "timeout");
+  assert.equal(timedOut.ttfbMs, null);
+  const server = require("node:http").createServer((req, res) => {
+    const code = Number(req.url.slice(1)) || 204;
+    res.writeHead(code, {"content-type":"text/plain"});
+    res.end("ok");
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const check = new HealthCheck();
+  const ok = await check.probeHttps(`${base}/204`, 1000, {fresh:true, address:"127.0.0.1"});
+  assert.equal(ok.status, "ok");
+  assert.equal(ok.failureType, null);
+  assert.equal(ok.httpStatus, 204);
+  assert(Number.isFinite(ok.ttfbMs));
+  const policy = await check.probeHttps(`${base}/403`, 1000, {fresh:true, address:"127.0.0.1"});
+  assert.equal(policy.status, "fail");
+  assert.equal(policy.failureType, "policy");
+  assert.equal(policy.httpStatus, 403);
+  const http = await check.probeHttps(`${base}/503`, 1000, {fresh:true, address:"127.0.0.1"});
+  assert.equal(http.status, "fail");
+  assert.equal(http.failureType, "http");
+  const captive = await check.probeHttps(`${base}/511`, 1000, {fresh:true, address:"127.0.0.1"});
+  assert.equal(captive.failureType, "captive");
+});
+
+test("false-positive guards: single typed failures, policy codes, captive portals, controls and settle", async t => {
+  const {watcher,state,report,deps}=adaptiveFixture(t);
+  const logs=[];
+  watcher.deps.onLog=(level,message)=>logs.push(message);
+  const typed=(key,type,extra={})=>{
+    const value=report(key);
+    value.results=value.results.map(row=>row.key===key?{...row,status:"fail",failureType:type,...extra}:row);
+    return value;
+  };
+  state.respond=()=>true;
+  watcher.observeReport(typed("DiscordGateway","tls"));
+  assert.equal(watcher.pendingChecks.size,1);
+  assert(logs.some(line=>line.includes("одиночный сбой DiscordGateway")&&line.includes("tls")));
+  await watcher.processQueue();
+  assert.deepEqual(state.calls,[]);
+  assert.equal(state.probes.length,1);
+  assert.equal(watcher.failureSignals.has("discord"),false);
+  assert.equal(watcher.autoTuneCount,0);
+
+  // Captive portal and HTTP server errors are never treated as DPI blocks.
+  watcher.observeReport(typed("DiscordGateway","captive",{httpStatus:511}));
+  assert.equal(watcher.pendingChecks.size,0);
+  assert(logs.some(line=>line.includes("captive portal")));
+  watcher.observeReport(typed("DiscordGateway","http",{httpStatus:503}));
+  assert.equal(watcher.pendingChecks.size,0);
+  assert(logs.some(line=>line.includes("ошибки HTTP/сервера")));
+
+  // A failed control target means a general outage.
+  const control=report("DiscordGateway","GoogleMain");
+  watcher.observeReport(control);
+  assert.equal(watcher.pendingChecks.size,0);
+  assert(logs.some(line=>line.includes("контрольных сайтах")));
+
+  // Reports started inside the settle window after engine start are ignored.
+  state.active={state:"running",profileId:"auto",startedAt:new Date().toISOString()};
+  watcher.options.settleMs=5000;
+  watcher.observeReport(report("DiscordGateway"));
+  assert.equal(watcher.pendingChecks.size,0);
+  watcher.options.settleMs=0;
+  state.active={state:"running",profileId:"auto",startedAt:new Date(100).toISOString()};
+
+  // Confirmation: two typed observations inside the window queue the check;
+  // a working re-probe clears the signal without spending the tune budget.
+  state.respond=()=>true;
+  const policy=typed("DiscordGateway","policy",{httpStatus:403});
+  watcher.observeReport(policy);
+  watcher.observeReport(policy);
+  assert.equal(watcher.pendingChecks.size,1);
+  assert(logs.some(line=>line.includes("подтверждённый сбой DiscordGateway")));
+  await watcher.processQueue();
+  assert.deepEqual(state.calls,[]);
+  assert.equal(watcher.autoTuneCount,0);
+  // A single policy failure alone does not tune even if the probe fails once:
+  // report (1) + probe (2) is the required confirmation threshold.
+  watcher.failureSignals.clear();
+  state.respond=host=>host!=="gateway.discord.gg";
+  watcher.observeReport(typed("DiscordGateway","policy",{httpStatus:403}));
+  assert.equal(watcher.pendingChecks.size,1);
+  assert.equal(watcher.autoTuneCount,0);
+  await watcher.pendingSave;
+});
+
+test("voice and game deferral log a clear reason with the next attempt time", async t => {
+  for (const mode of ["voice","game"]) {
+    const {watcher,state,report,deps}=adaptiveFixture(t);
+    const logs=[];
+    watcher.deps.onLog=(level,message)=>logs.push(message);
+    state.respond=host=>host!=="gateway.discord.gg";
+    if (mode==="voice") deps.discordUdp=async()=>true;
+    else {
+      watcher.options.deferWhileGaming=true;
+      watcher.detectGamingOrStreaming=async()=>"FortniteClient-Win64-Shipping.exe";
+    }
+    watcher.observeReport(report("DiscordGateway"));
+    await watcher.processQueue();
+    assert.deepEqual(state.calls,[]);
+    assert.equal(watcher.autoTuneCount,0);
+    assert.equal(watcher.retryTimers.size,1);
+    assert(logs.some(line=>line.includes("отложено:")&&line.includes("следующая попытка в")&&
+      (mode==="voice"?line.includes("активен голос Discord"):line.includes("запущена игра"))),logs.join("\n"));
+    watcher.stop();
+    assert.equal(watcher.retryTimers.size,0);
+  }
+});
+
+test("a saved rule is rolled back after two failed reports with live controls and its cooldown blocks retuning", async t => {
+  const {watcher,state,report,deps}=adaptiveFixture(t);
+  const logs=[];
+  watcher.deps.onLog=(level,message)=>logs.push(message);
+  const at=new Date().toISOString();
+  watcher.rules.set("discord",watcher.ruleRecord("discord",{profileId:"vector",at},{
+    baselineProfileId:"origin", previousRule:watcher.ruleRecord("discord",{profileId:"origin",at}),
+    source:"report", reason:"проверка gateway.discord.gg (отчёт проверки)",
+  }));
+  state.current=new Map([["discord","vector"]]);
+  state.respond=host=>{
+    const rule=state.current.get("discord");
+    if (host==="gateway.discord.gg"||host==="cdn.discordapp.com") return rule==="origin";
+    return true;
+  };
+  watcher.observeReport(report("DiscordGateway","DiscordCDN"));
+  assert.equal(watcher.rollbackQueue.length,0);
+  watcher.observeReport(report("DiscordGateway","DiscordCDN"));
+  assert.equal(watcher.rollbackQueue.length,1);
+  assert.equal(watcher.rules.get("discord").failureStreak,2);
+  await watcher.processQueue();
+  assert.deepEqual(state.calls,["restore"]);
+  assert.equal(watcher.activeRules().get("discord"),"origin");
+  const restored=watcher.rules.get("discord");
+  assert.equal(restored.rolledBackFrom,"vector");
+  assert(restored.rolledBackAt);
+  const rollback=watcher.ruleRollbacks.get("discord");
+  assert.equal(rollback.profileId,"vector");
+  assert.equal(rollback.restoredProfileId,"origin");
+  assert.equal(rollback.recovered,true);
+  assert(rollback.until>Date.now());
+  assert(logs.some(line=>line.includes("правило возвращено после деградации")));
+  assert(logs.some(line=>line.includes("восстановлен после возврата правила")));
+  const details=await watcher.getRuleDetails();
+  assert(details.some(row=>row.scope==="discord"&&row.rolledBack===true));
+  const diagnostics=await watcher.getRuleDiagnostics();
+  assert.equal(diagnostics.rollbacks.length,1);
+  assert.equal(diagnostics.udp.voice,"nimbus");
+  assert.equal(diagnostics.udp.adaptive,false);
+  // Retune attempts right after rollback are blocked by cooldown.
+  watcher.failureSignals.clear();
+  state.respond=host=>host!=="gateway.discord.gg";
+  watcher.observeReport(report("DiscordGateway"));
+  await watcher.processQueue();
+  assert(logs.some(line=>line.includes("повторный подбор после отката приостановлен")));
+  assert.deepEqual(state.calls,["restore"]);
+  await watcher.pendingSave;
+});
+
+test("rollback and rule changes are deferred while Discord voice is active", async t => {
+  const {watcher,state,report,deps}=adaptiveFixture(t);
+  let voice=true;
+  deps.discordUdp=async()=>voice;
+  const at=new Date().toISOString();
+  watcher.rules.set("discord",watcher.ruleRecord("discord",{profileId:"vector",at},{
+    baselineProfileId:"stealth-3", source:"report", reason:"test",
+  }));
+  state.current=new Map([["discord","vector"]]);
+  state.respond=host=>host==="gateway.discord.gg"?false:true;
+  watcher.observeReport(report("DiscordGateway"));
+  watcher.observeReport(report("DiscordGateway"));
+  assert.equal(watcher.rollbackQueue.length,1);
+  await watcher.processQueue();
+  assert.deepEqual(state.calls,[]);
+  assert.equal(watcher.rules.get("discord").profileId,"vector");
+  assert.equal(watcher.rollbackQueue.length,1);
+  assert(watcher.retryTimers.size>=1);
+  voice=false;
+  await watcher.processQueue();
+  assert.notEqual(watcher.rules.get("discord")?.profileId,"vector");
+  assert.deepEqual(state.calls,["restore"]);
+  await watcher.pendingSave;
+});
+
+test("old auto-bypass.json rules migrate with metadata and resetRules restores base Auto", async t => {
+  const {watcher,state,deps}=adaptiveFixture(t);
+  const at=new Date().toISOString();
+  fs.writeFileSync(watcher.stateFilePath, JSON.stringify({version:1,rules:{discord:{profileId:"vector",at}}}));
+  const migrated=new AutoBypass(deps);
+  await migrated.loadState();
+  assert.equal(migrated.activeRules().get("discord"),"vector");
+  const detail=(await migrated.getRuleDetails()).find(row=>row.scope==="discord");
+  assert.equal(detail.schemaVersion,2);
+  assert.equal(detail.profileId,"vector");
+  assert.equal(detail.at,at);
+  assert.equal(detail.source,"report");
+  assert.equal(detail.baselineProfileId,"stealth-3");
+  assert.equal(detail.attempts,1);
+  assert.equal(detail.updatedAt,at);
+  assert.equal(detail.lastVerifiedAt,at);
+  await migrated.queueSave();
+  const saved=JSON.parse(fs.readFileSync(watcher.stateFilePath,"utf8"));
+  assert.equal(saved.schemaVersion,2);
+  assert.equal(saved.version,1);
+  assert.equal(saved.rules.discord.schemaVersion,2);
+  assert.equal(saved.rules.discord.profileId,"vector");
+  assert.equal(saved.rules.discord.reason,"правило из прежней версии");
+  const reloaded=new AutoBypass(deps);
+  await reloaded.loadState();
+  assert.equal(reloaded.activeRules().get("discord"),"vector");
+  const logs=[]; let changed=0;
+  migrated.deps.onLog=(level,message)=>logs.push(message);
+  migrated.deps.onRulesChanged=()=>{changed++};
+  const result=await migrated.resetRules("discord");
+  assert.deepEqual(result.rules,[]);
+  assert.deepEqual(state.calls,["restore"]);
+  assert.equal(changed,1);
+  assert(logs.some(line=>line.includes("сброшено пользователем")));
+  assert.equal(JSON.parse(fs.readFileSync(watcher.stateFilePath,"utf8")).rules.discord,undefined);
+  await assert.rejects(migrated.resetRules("site:bad,--new"),/Неверное правило/);
+  await migrated.pendingSave;
+});
+
+test("failed rule restoration is reported in diagnostics without leaking holdCleanup or tuning state", async t => {
+  const {watcher,state,report,pm}=adaptiveFixture(t);
+  const logs=[];
+  watcher.deps.onLog=(level,message)=>logs.push(`${level}: ${message}`);
+  state.respond=host=>host!=="gateway.discord.gg";
+  const original=pm.start;
+  pm.start=async(id,trial)=>{
+    const result=await original(id,trial);
+    if(!trial)return {state:"error",profileId:"auto",error:"restore failed"};
+    return result;
+  };
+  watcher.observeReport(report("DiscordGateway"));
+  await watcher.processQueue();
+  assert.deepEqual(state.calls,["origin","vector","nimbus","restore"]);
+  assert(!state.held&&!watcher.isTuning());
+  const error=watcher.getState().lastRestoreError;
+  assert.equal(error.message,"restore failed");
+  assert.equal(error.action,"restore");
+  const diagnostics=await watcher.getRuleDiagnostics();
+  assert.equal(diagnostics.lastRestoreError.message,"restore failed");
+  assert(logs.some(line=>line.startsWith("error:")&&line.includes("не удалось вернуть правила")));
+  await watcher.pendingSave;
+});
+
+test("rule launch rejection restores previous Auto and revalidateRules prunes removed site hosts", async t => {
+  const {watcher,state,report,pm}=adaptiveFixture(t);
+  state.respond=host=>host!=="gateway.discord.gg";
+  const original=pm.start;
+  let failedOnce=false;
+  pm.start=async(id,trial)=>{
+    if(trial&&!failedOnce){failedOnce=true;pm.revision++;throw Error("launch failed");}
+    return original(id,trial);
+  };
+  watcher.observeReport(report("DiscordGateway"));
+  await watcher.processQueue();
+  assert.deepEqual(state.calls,["restore"]);
+  assert(!state.held&&!watcher.isTuning());
+  const logs=[];
+  watcher.deps.onLog=(level,message)=>logs.push(message);
+  fs.mkdirSync(path.dirname(watcher.filePath),{recursive:true});
+  fs.writeFileSync(watcher.filePath,"www.foo.com\n");
+  watcher.rules.set("site:foo.com",{profileId:"vector",at:new Date().toISOString()});
+  const kept=await watcher.revalidateRules("тест");
+  assert.equal(kept.pruned,0);
+  assert(watcher.activeRules().has("site:foo.com"));
+  fs.writeFileSync(watcher.filePath,"other.example\n");
+  const pruned=await watcher.revalidateRules("тест");
+  assert.equal(pruned.pruned,1);
+  assert(!watcher.activeRules().has("site:foo.com"));
+  assert(logs.some(line=>line.includes("удалены правила для исчезнувших доменов")));
+  await watcher.pendingSave;
+});
+
+test("DoH validates TLS for the requested hostname through a fixed IP and falls back to the next IP", async t => {
+  const {httpsProbe,createResolver}=service("dohResolver");
+  const https=require("node:https");
+  const {EventEmitter}=require("node:events");
+  let mode="fail", captured=null, probes=[];
+  t.mock.method(https,"request",(options,callback)=>{
+    captured=options;
+    const request=new EventEmitter();
+    request.destroy=()=>{};
+    if(options.method==="HEAD"){
+      const address=options.lookup?awaitLookup(options.lookup):null;
+      probes.push({host:options.host,servername:options.servername,address,method:options.method});
+      request.end=()=>{
+        if(mode==="fail"||address==="192.0.2.1"){
+          queueMicrotask(()=>request.emit("error",Object.assign(Error("certificate"),{code:"ERR_TLS_CERT_ALTNAME_INVALID"})));
+        }else{
+          const response=new EventEmitter();
+          response.resume=()=>{};
+          response.destroy=()=>{};
+          queueMicrotask(()=>callback(response));
+        }
+      };
+      return request;
+    }
+    // DoH JSON response for the production query path.
+    const query=String(options.path??"");
+    const payload=query.includes("name=secure.example")
+      ? {Answer:[{type:1,data:"192.0.2.1",TTL:300},{type:1,data:"192.0.2.2",TTL:300}]}
+      : {Answer:[]};
+    request.end=()=>{
+      queueMicrotask(()=>{
+        const response=new EventEmitter();
+        response.statusCode=200;
+        response.destroy=()=>{};
+        callback(response);
+        response.emit("data",Buffer.from(JSON.stringify(payload)));
+        response.emit("end");
+      });
+    };
+    return request;
+  });
+  function awaitLookup(lookup){
+    let result=null;
+    try{lookup("ignored",{},(error,address)=>{
+      if(!error)result=address;
+    });}catch{}
+    return result;
+  }
+  assert.equal(await httpsProbe("192.0.2.10",500,undefined,"api.example.com"),false);
+  assert.equal(captured.host,"api.example.com");
+  assert.equal(captured.servername,"api.example.com");
+  assert.equal(captured.rejectUnauthorized,true);
+  assert.equal(captured.method,"HEAD");
+  assert(probes.some(row=>row.host==="api.example.com"&&row.address==="192.0.2.10"));
+  mode="ok";
+  assert.equal(await httpsProbe("192.0.2.2",500,undefined,"api.example.com"),true);
+  // Default production resolver uses the TLS-validating probe: the first IP
+  // has a foreign certificate and the second one is accepted.
+  probes=[];
+  const resolver=createResolver();
+  assert.deepEqual(await resolver("secure.example"),["192.0.2.2"]);
+  assert(probes.some(row=>row.address==="192.0.2.1"&&row.servername==="secure.example"));
+  assert(probes.some(row=>row.address==="192.0.2.2"&&row.host==="secure.example"));
+  // The secure cache is bound to the hostname: the same IP is probed again
+  // for a different certificate name.
+  const before=probes.length;
+  assert.deepEqual(await resolver("other.example"),[]);
+  assert.deepEqual(await resolver("secure.example"),["192.0.2.2"]);
+});
+
+test("dynamic DNS revalidation removes stale entries from JSON and hosts and logs the change", async t => {
+  const options=sandbox(t);
+  const hostsPath=path.join(options.projectRoot,"hosts");
+  const dynamicPath=path.join(options.projectRoot,"core","dns-bypass-dynamic.json");
+  fs.writeFileSync(dynamicPath,JSON.stringify({version:1,domains:["stale.example","good.example"]}));
+  fs.writeFileSync(hostsPath,"127.0.0.1 localhost\n");
+  const logs=[];
+  const dns=new DnsBypass({...options,hostsPath,isEnabled:()=>true,onLog:(level,message)=>logs.push(`${level}: ${message}`),
+    resolveDoh:async host=>host==="good.example"?["198.51.100.10"]:[]});
+  await dns.load();
+  await dns.apply();
+  assert(fs.readFileSync(hostsPath,"utf8").includes("198.51.100.10 good.example"));
+  const result=await dns.revalidateDynamic();
+  assert.deepEqual(result.removed,["stale.example"]);
+  const saved=JSON.parse(fs.readFileSync(dynamicPath,"utf8"));
+  assert.deepEqual(saved.domains,["good.example"]);
+  assert(!fs.readFileSync(hostsPath,"utf8").includes("stale.example"));
+  assert(logs.some(line=>line.includes("удалены недоступные динамические домены")));
+});
+
+test("failed hosts cleanup stays pending and is retried on the next stop", async t => {
+  const {dns,hostsPath}=dnsFixture(t);
+  fs.writeFileSync(hostsPath,"# local\n");
+  await dns.apply();
+  assert(fs.readFileSync(hostsPath,"utf8").includes("Zaiq DNS bypass"));
+  let writes=0;
+  const originalWrite=dns.writeHosts.bind(dns);
+  const logs=[];
+  dns.onLog=(level,message)=>logs.push(`${level}: ${message}`);
+  dns.writeHosts=async(...args)=>{
+    if(++writes===1)throw Error("hosts write failed: EBUSY");
+    return originalWrite(...args);
+  };
+  await dns.restore();
+  assert(fs.readFileSync(hostsPath,"utf8").includes("Zaiq DNS bypass"));
+  assert.equal(dns.hostsNeedsCleanup,true);
+  assert(logs.some(line=>line.includes("не удалось очистить hosts")));
+  await dns.restore();
+  assert.equal(fs.readFileSync(hostsPath,"utf8"),"# local\n");
+  assert.equal(dns.hostsNeedsCleanup,false);
+});
+
+test("learned site rules group by registrable domain and write concrete hosts", async t => {
+  const {registrableDomain,scopeFor,composeAuto,writeSiteLists}=service("adaptiveRules");
+  assert.equal(registrableDomain("www.foo.com"),"foo.com");
+  assert.equal(registrableDomain("a.b.foo.co.uk"),"foo.co.uk");
+  assert.equal(registrableDomain("cdn.foo.com.au"),"foo.com.au");
+  assert.equal(scopeFor("www.foo.com"),"site:foo.com");
+  assert.equal(scopeFor("cdn.foo.com"),scopeFor("www.foo.com"));
+  assert.equal(scopeFor("api.foo.co.uk"),"site:foo.co.uk");
+  const root=path.join(__dirname,"../resources");
+  const presets=JSON.parse(fs.readFileSync(path.join(root,"config/presets.json"),"utf8")).presets;
+  const domains=service("serviceRouting").loadServiceDomainMap(root);
+  const choices=new Map([["site:foo.com","vector"]]);
+  const plan=composeAuto(presets,{choices,domains,disabled:[],
+    hostsByScope:new Map([["site:foo.com",["www.foo.com","cdn.foo.com"]]])});
+  assert.deepEqual(plan.siteHosts,["www.foo.com","cdn.foo.com"]);
+  assert(plan.preset.profiles.some(row=>row.name==="Auto HTTPS site 1"&&row.args.some(arg=>arg.includes("list-pz-site-0-active.txt"))));
+  assert(!JSON.stringify(plan.labels).includes("foo.com"));
+  assert(!plan.args?.join(" ").includes("www.foo.com"));
+  const projectRoot=sandbox(t).projectRoot;
+  const lists=path.join(projectRoot,"runtime","lists");
+  fs.mkdirSync(lists,{recursive:true});
+  const cleanup=writeSiteLists(projectRoot,plan.siteHosts);
+  assert.equal(fs.readFileSync(path.join(lists,"list-pz-site-0-active.txt"),"utf8"),"^www.foo.com\n");
+  assert.equal(fs.readFileSync(path.join(lists,"list-pz-site-1-active.txt"),"utf8"),"^cdn.foo.com\n");
+  cleanup();
+  const {watcher}=adaptiveFixture(t);
+  watcher.known=new Set(["www.foo.com","cdn.foo.com","api.foo.co.uk","sub.foo.co.uk"]);
+  assert.deepEqual(watcher.siteHostsFor("site:foo.com"),["www.foo.com","cdn.foo.com"]);
+  assert.deepEqual(watcher.siteHostsFor("site:foo.co.uk"),["api.foo.co.uk","sub.foo.co.uk"]);
+});
+
+test("Auto ranking decays old evidence, smooths small samples, values latency and stability", () => {
+  const configured=["a","b","c"].map(id=>({id,name:id,builtin:true}));
+  const now=Date.now();
+  const point=(name,ageDays,passed,total,latencyMs=null)=>({engineRunning:true,profileName:name,
+    at:new Date(now-ageDays*86400000).toISOString(),categories:[{name:"discord",passed,total,latencyMs}]});
+  assert.equal(rankedFor("discord",null,[point("a",6.5,4,4),point("b",0.01,4,4)],configured,now)[0],"b");
+  assert.equal(rankedFor("discord",null,[point("a",0,1,1),point("b",0,8,10)],configured,now)[0],"b");
+  assert.equal(rankedFor("discord",null,[point("a",0,4,4,5000),point("b",0,4,4,100)],configured,now)[0],"b");
+  const report={finishedAt:new Date(now).toISOString(),results:[
+    {profileId:"a",error:null,total:4,score:100,durationMs:5000,services:{discord:{passed:4,total:4}}},
+    {profileId:"b",error:null,total:4,score:100,durationMs:1000,services:{discord:{passed:4,total:4}}},
+  ]};
+  assert.equal(rankedFor("discord",report,[],configured,now)[0],"b");
+  assert.equal(compatible("vertex"),false);
+  assert.equal(compatible("stealth-4"),false);
+  assert.equal(compatible("vector"),true);
+});
+
+test("new service categories filter through Auto and all compatible donors produce valid rules", async () => {
+  const root=path.join(__dirname,"../resources");
+  const store=new ProfileStore({projectRoot:root});
+  const categories=["ai","microsoft","proton","netflix","spotify","playstation"];
+  const presets=JSON.parse(fs.readFileSync(path.join(root,"config/presets.json"),"utf8")).presets;
+  const nameOf=id=>presets.find(p=>p.id===id)?.name;
+  for(const {id} of (await store.list()).filter(p=>p.builtin&&compatible(p.id))){
+    const choices=new Map(categories.map(scope=>[scope,id]));
+    const plan=await store.resolve("auto",{choices});
+    for(const category of categories)assert(plan.labels[category],`${id}: missing label ${category}`);
+    for(const category of categories){
+      const row=plan.preset.profiles.find(p=>p.name===`Auto HTTPS ${category}`);
+      assert(row,`${id}: missing ${category}`);
+      assert(row.args.includes("--filter-tcp=443"));
+      assert.equal(row.args.filter(arg=>arg.startsWith("--hostlist-domains=")).length,1);
+      assert(!row.args.some(arg=>/^--(?:filter-udp|applist|wf-|hostlist-auto|lua-init)/.test(arg)));
+      if(row.args.some(arg=>arg.includes("zero4")))assert(plan.args.includes("--blob=zero4:0x00000000"));
+    }
+  }
+  const choices=new Map([["ai","vector"],["netflix","origin"]]);
+  const plan=await store.resolve("auto",{choices,disabled:["ai"]});
+  assert(!plan.labels.ai);
+  assert.equal(plan.labels.netflix,"Origin");
+  assert(plan.preset.profiles.some(p=>p.name==="Disabled tcp"&&p.args.some(arg=>arg.includes("chatgpt.com"))));
+  const invalid=await store.resolve("auto",{choices:new Map([["discord","vertex"]])});
+  const invalid2=await store.resolve("auto",{choices:new Map([["discord","stealth-4"]])});
+  assert.notEqual(invalid.labels.discord,nameOf("vertex"));
+  assert.notEqual(invalid2.labels.discord,nameOf("stealth-4"));
+});
+
+test("all compatible Auto donors and new service rules pass the engine --dry-run check", {skip: process.platform !== "win32"}, async t => {
+  const root=path.join(__dirname,"../resources");
+  const engine=path.join(root,"runtime","bin","zaiq-engine.exe");
+  if(!fs.existsSync(engine))return;
+  const tmp=sandbox(t).projectRoot;
+  fs.cpSync(path.join(root,"config"),path.join(tmp,"config"),{recursive:true});
+  fs.cpSync(path.join(root,"runtime","lists"),path.join(tmp,"runtime","lists"),{recursive:true});
+  fs.cpSync(path.join(root,"runtime","lua"),path.join(tmp,"runtime","lua"),{recursive:true});
+  fs.mkdirSync(path.join(tmp,"runtime","bin"),{recursive:true});
+  for(const name of fs.readdirSync(path.join(root,"runtime","bin"))){
+    if(name.endsWith(".bin")||name==="cygwin1.dll")
+      fs.copyFileSync(path.join(root,"runtime","bin",name),path.join(tmp,"runtime","bin",name));
+  }
+  service("serviceRouting").writeActiveLists(tmp,[]);
+  class DryManager extends ProcessManager {
+    async refreshDriver() {}
+  }
+  const profiles=new ProfileStore({projectRoot:tmp});
+  const manager=new DryManager({projectRoot:tmp,profiles,onStatus(){},onLog(){}});
+  const categories=["ai","microsoft","proton","netflix","spotify","playstation"];
+  const donors=(await profiles.list()).filter(p=>p.builtin&&compatible(p.id));
+  let checked=0;
+  for(const {id} of donors){
+    const choices=new Map(categories.map(scope=>[scope,id]));
+    choices.set("site:foo.com",id);
+    const plan=await profiles.resolve("auto",{choices,hostsByScope:new Map([["site:foo.com",["www.foo.com","cdn.foo.com"]]])});
+    const cleanup=service("adaptiveRules").writeSiteLists(tmp,plan.siteHosts);
+    try{
+      const args=["--dry-run",...manager.buildArgs(plan.args)];
+      let result;
+      // A parallel Electron/UI run can transiently make Windows report
+      // STATUS_DLL_INIT_FAILED (0xC0000142); retry that infrastructure error.
+      for(let attempt=0;attempt<3;attempt++){
+        result=require("node:child_process").spawnSync(engine,args,{
+          cwd:path.join(root,"runtime","bin"),windowsHide:true,timeout:15000,encoding:"utf8",
+        });
+        if(result.status===0||result.status!==3221225794&&!result.error)break;
+      }
+      assert.equal(result.status,0,`${id}: ${result.error?.message??""} ${result.stderr||result.stdout}`);
+      checked++;
+    }finally{cleanup()}
+  }
+  assert.equal(checked,donors.length);
+});
+
+test("auto-tune setting is persisted and disabling it keeps only base Auto rules", async t => {
+  const {SettingsStore}=service("settingsStore");
+  const options=sandbox(t);
+  const store=new SettingsStore(options);
+  await store.load();
+  assert.equal(store.get().autoTuneRules,true);
+  await store.save({autoTuneRules:false});
+  assert.equal(JSON.parse(fs.readFileSync(store.filePath,"utf8")).autoTuneRules,false);
+  const reloaded=new SettingsStore(options);
+  await reloaded.load();
+  assert.equal(reloaded.get().autoTuneRules,false);
+  await store.save({autoTuneRules:"invalid"});
+  assert.equal(store.get().autoTuneRules,false);
+  const {watcher,state,report,deps}=adaptiveFixture(t);
+  let enabled=true;
+  watcher.deps.isAutoTuneEnabled=()=>enabled;
+  watcher.rules.set("discord",{profileId:"vector",at:new Date().toISOString()});
+  assert.equal(watcher.activeRules().get("discord"),"vector");
+  enabled=false;
+  assert.equal(watcher.activeRules().size,0);
+  watcher.observeReport(report("DiscordGateway"));
+  assert.equal(watcher.pendingChecks.size,0);
+  enabled=true;
+  assert.equal(watcher.activeRules().get("discord"),"vector");
+});
+
+test("network change resets the DoH cache and revalidates dynamic DNS without a full profile test", async t => {
+  const {watcher,state,deps}=adaptiveFixture(t);
+  const logs=[];
+  watcher.deps.onLog=(level,message)=>logs.push(message);
+  let cacheResets=0, dynamicChecks=0, fingerprint="net-a", revalidateCalls=0;
+  watcher.deps.resetDohCache=()=>{cacheResets++};
+  watcher.deps.networkFingerprint=()=>fingerprint;
+  watcher.deps.dnsBypass={revalidateDynamic:async()=>{dynamicChecks++;return {removed:[]}}};
+  watcher.options.networkCheckMs=1;
+  watcher.lastNetworkCheckAt=0;
+  watcher.networkFp=null;
+  await watcher.tick();
+  assert.equal(cacheResets,0);
+  assert.equal(watcher.networkFp,"net-a");
+  fingerprint="net-b";
+  watcher.lastNetworkCheckAt=0;
+  await watcher.tick();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(cacheResets,1);
+  assert.equal(dynamicChecks,1);
+  assert(logs.some(line=>line.includes("смена сети")));
+});
+
+test("diagnostics export stays aggregate and lists driver conflicts without private data", t => {
+  const {diagnostics}=service("workspace");
+  const output=diagnostics({
+    processManager:{
+      currentStatus:()=>({state:"stopped",driver:{serviceState:"running",stealthActive:false,
+        services:[{name:"WinDivert",state:"running"}],conflicts:["foreign_driver_running"]}}),
+      getLogs:()=>({entries:[{level:"warn",stream:"system",timestamp:"2026-01-01T00:00:00.000Z",
+        message:"secret.example sensitive-token"}]}),
+    },
+    vpnPaused:true,
+    networkPaused:false,
+  });
+  assert.deepEqual(output.driverConflicts,["foreign_driver_running"]);
+  assert.deepEqual(output.driverServices,[{name:"WinDivert",state:"running"}]);
+  assert.equal(output.vpnPaused,true);
+  assert.equal(output.networkPaused,false);
+  assert(!JSON.stringify(output).includes("secret.example"));
+  assert(!JSON.stringify(output).includes("sensitive-token"));
 });

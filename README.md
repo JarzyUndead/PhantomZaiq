@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/RELEASE_NOTES_v3.1.8.md"><img src="https://img.shields.io/badge/version-3.1.8-a06be8?style=for-the-badge" alt="version" /></a>
+  <a href="docs/RELEASE_NOTES_v3.1.9.md"><img src="https://img.shields.io/badge/version-3.1.9-a06be8?style=for-the-badge" alt="version" /></a>
   <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-a06be8?style=for-the-badge&logo=windows11&logoColor=white" alt="Windows" />
   <a href="https://github.com/zaibat228/Zaiq"><img src="https://img.shields.io/badge/fork%20of-Zaiq-a06be8?style=for-the-badge" alt="fork of Zaiq" /></a>
   <a href="https://github.com/bol-van/zapret2"><img src="https://img.shields.io/badge/zapret2-v1.0.9-a06be8?style=for-the-badge" alt="zapret2" /></a>
@@ -15,7 +15,7 @@
 
 **PhantomZaiq** — форк приложения **Zaiq** для Windows 10/11 x64: авто-обход DPI-блокировок для сайтов и игр на движке **zapret2 v1.0.9** (winws2 + WinDivert), встроенный **Telegram-прокси** (TgWsProxy), управление обходом на роутере по SSH, современный интерфейс на React + TypeScript и подробная сетевая диагностика.
 
-[**Скачать последнюю версию**](https://github.com/JarzyUndead/PhantomZaiq/releases/latest) · [Что нового в 3.1.8](docs/RELEASE_NOTES_v3.1.8.md) · [Changelog](docs/CHANGELOG.md) · [Техническая документация](docs/TECHNICAL.md) · [Участие](CONTRIBUTING.md)
+[**Скачать последнюю версию**](https://github.com/JarzyUndead/PhantomZaiq/releases/latest) · [Что нового в 3.1.9](docs/RELEASE_NOTES_v3.1.9.md) · [Changelog](docs/CHANGELOG.md) · [Техническая документация](docs/TECHNICAL.md) · [Участие](CONTRIBUTING.md)
 
 > **Разработчик форка:** [JarzyUndead](https://github.com/JarzyUndead)
 > **Оригинальный проект:** Zaiq — автор [Andrey Morozov (andmz)](https://github.com/zaibat228) · [GitHub](https://github.com/zaibat228/Zaiq) · [Telegram-канал Zaiq](https://t.me/+Jg22yTt0EhwyMjli)
@@ -23,11 +23,21 @@
 
 ---
 
-## 🆕 Что нового в 3.1.8
+## 🆕 Что нового в 3.1.9
+
+- **Точные триггеры автоподбора.** Сбои делятся на DNS, TCP, TLS, тайм-аут, HTTP-политику (403/429/451), 5xx и captive portal. Одиночный сбой перепроверяется, а сбои контрольных сайтов, 5xx и общая сетевая авария не запускают перебор. В журнале появились понятные причины отсрочек и время следующей попытки.
+- **Правила «Авто» с историей и откатом.** Выбранные правила хранят источник, причину, серии успехов/сбоев и последнюю проверку. При деградации сервиса правило автоматически возвращается к предыдущему/базовому с проверкой восстановления и защитой от повторного цикла. Сбросить правило или все правила и запустить проверку можно в **Система → Диагностика**.
+- **DNS-обход стал строже.** Адреса из DoH проверяются по TLS-сертификату для нужного имени через фиксированный IP, учитывается TTL DNS, а протухшие динамические домены периодически удаляются из hosts/NRPT и `dns-bypass-dynamic.json`. При смене сети кэш DoH сбрасывается.
+- **Больше сервисов и удобнее настройки.** Добавлены AI-сервисы, Netflix, Spotify, Prime Video, Disney+, Proton, Microsoft/Outlook/Teams, iCloud, PlayStation, Xbox и Nintendo — всего **45 сервисов и 82 цели**. Выученные поддомены группируются по базовому домену. В настройках появился переключатель «Автоподбор правил „Авто“» (по умолчанию включён), а в диагностике — детали правил и конфликты драйвера/VPN.
+
+<details>
+<summary>Что было в 3.1.8</summary>
 
 - **Голос Discord без лишней нагрузки.** WinDivert больше не ставит в очередь пакеты RTP/RTCP и короткие служебные UDP-пакеты, идущие к голосовым и медиапортам Discord. Запросы определения IP и STUN обрабатываются как раньше.
 - **Меньше лишних пакетов в голосовых правилах.** Дополнительные отправки ограничены первыми четырьмя исходящими пакетами; у профиля `lab` сохранены его явные диапазоны.
 - **Фоновые переключения не мешают разговору.** Перед подбором правил и автоматическим перезапуском приложение проверяет, открыт ли UDP-сокет у Discord (PTB, Canary, Development, Vesktop). При активном сокете подбор откладывается, перезапуск пропускается; вручную профиль переключить можно.
+
+</details>
 
 В 3.1.5 и новее приложение само сообщает о новой стабильной версии; проверить вручную можно в **Параметры → Обновления → Проверить на GitHub**.
 
@@ -97,13 +107,13 @@
 - **Движок zapret2 v1.0.9** (`winws2` + WinDivert 2.2.2), 25 встроенных пресетов, включая «Авто-обход (сайты и игры)» (выбран по умолчанию).
 - **Авто-детектор блокировок (`--hostlist-auto`)**: движок сам определяет заблокированный домен и дописывает его в `list-auto.txt`, после чего применяет стратегию обхода.
 - **AutoBypass** следит за авто-списком и проверяет доступность новых и выученных доменов. Начиная с 3.1.6 встроенный профиль «Авто» дополнительно учитывает полные проверки сервисов. За один подбор проверяются до трёх разных правил HTTPS. Пауза между подборами одного правила — 10 минут, общий лимит — шесть подборов в час. При обнаружении игры или программы для трансляции подбор откладывается на пять минут.
-- **Защита от ложного перебора**: проверка TCP:443 по всем IP домена (2,5 с) — при недоступном IP перебор стратегий не запускается, а в журнал пишется причина.
+- **Защита от ложного перебора**: проверка TCP:443 по всем IP домена (2,5 с) — при недоступном IP перебор стратегий не запускается, а в журнал пишется причина. Сбои классифицируются (DNS/TCP/TLS/тайм-аут/HTTP-политика/captive portal), одиночный сбой перепроверяется, а сбои контрольных сайтов, 5xx и общая сетевая авария не запускают подбор. Правила «Авто» хранят историю проверок и автоматически возвращаются к предыдущему/базовому при деградации; сбросить правило или все правила и запустить проверку можно в **Система → Диагностика**. В настройках появился переключатель «Автоподбор правил „Авто“» (по умолчанию включён; при выключении остаются только базовые правила).
 - **Голос Discord:** очередь WinDivert не загружается пакетами RTP/RTCP и короткими UDP-пакетами к голосовым и медиапортам; в голосовых правилах дополнительные отправки ограничены первыми четырьмя исходящими пакетами. Перед фоновым подбором и авто-перезапуском приложение проверяет UDP-сокет Discord (PTB, Canary, Development, Vesktop) и откладывает изменение, пока сокет открыт.
 - **Игровые профили**: `GameFilter TCP` / `GameFilter UDP` (известные процессы, `badsum` для UDP и `tcp_ts` для TCP) и пустой профиль `Anti-Cheat (без вмешательства)` для процессов популярных анти-читов (EAC, BattlEye, Vanguard, FACEIT, ESEA, PunkBuster, GameGuard, XignCode3, EA AntiCheat, Denuvo, Ricochet и др.).
 - **Пауза при AmneziaVPN и обрывах**: фоновые переключения профиля и авто-реакция приостанавливаются, пока активен адаптер AmneziaVPN (и минуту после отключения) или пока не отвечают оба контрольных сайта.
-- **DNS-обход (DoH + NRPT + hosts)**: при запущенном движке для доменов из `config/dns-bypass.json` временно подставляются рабочие IP (Cloudflare DoH, AdGuard DoH, Google DoH с проверкой TCP-доступности) и правила NRPT для всех поддоменов, включая динамические CDN Instagram, Facebook, TikTok, Steam и др. Откат автоматический при остановке движка; переключатель — в **Система → Настройки**.
+- **DNS-обход (DoH + NRPT + hosts)**: при запущенном движке для доменов из `config/dns-bypass.json` временно подставляются рабочие IP (AdGuard DoH в приоритете, Cloudflare/Google — резерв; адрес проверяется по TLS-сертификату для нужного имени через фиксированный IP, учитывается TTL DNS) и правила NRPT для всех поддоменов, включая динамические CDN Instagram, Facebook, TikTok, Steam и др. Протухшие динамические домены периодически удаляются, кэш DoH сбрасывается при смене сети. Откат автоматический при остановке движка; переключатель — в **Система → Настройки**. IPv6/AAAA в hosts/NRPT не добавляются (используется IPv4).
 - **TikTok в один клик**: карточка TikTok на главной подбирает зарубежный сервер через локальный Xray, проверяет доступность TikTok и включает системный PAC только для TikTok; при обрыве сервер подбирается заново.
-- **34 сервиса и 63 цели проверки**: Instagram, Threads, X, TikTok, Telegram, Steam, Twitch, Epic Games, Riot Games, League of Legends, Valorant, GOG, Battle.net, EA App, Ubisoft Connect, Rockstar, WhatsApp, Signal, Element, Matrix, Reddit, Bluesky, Pinterest, Tumblr, SoundCloud, GitHub, Notion, Figma, Canva и публичные DNS. Кнопка **«Настроить»** в блоке «Сервисы» позволяет выключить любой сервис — его трафик пойдёт напрямую, мимо движка и DNS-обхода.
+- **45 сервисов и 82 цели проверки**: Instagram, Threads, X, TikTok, Telegram, Steam, Twitch, Epic Games, Riot Games, League of Legends, Valorant, GOG, Battle.net, EA App, Ubisoft Connect, Rockstar, WhatsApp, Signal, Element, Matrix, Reddit, Bluesky, Pinterest, Tumblr, SoundCloud, GitHub, Notion, Figma, Canva, AI-сервисы (ChatGPT, Claude, Perplexity, Gemini), Netflix, Spotify, Prime Video, Disney+, Proton, Microsoft/Outlook/Teams, iCloud, PlayStation, Xbox, Nintendo и публичные DNS. Кнопка **«Настроить»** в блоке «Сервисы» позволяет выключить любой сервис — его трафик пойдёт напрямую, мимо движка и DNS-обхода.
 
 ### 🛡 Скрытый драйвер
 
@@ -178,11 +188,11 @@
 
 ## 📥 Установка
 
-Уже пользуетесь PhantomZaiq? См. [как обновить установленную или Portable-версию с сохранением данных](docs/RELEASE_NOTES_v3.1.8.md#как-обновиться).
+Уже пользуетесь PhantomZaiq? См. [как обновить установленную или Portable-версию с сохранением данных](docs/RELEASE_NOTES_v3.1.9.md#как-обновиться).
 
 1. Скачайте последние файлы из [Releases](https://github.com/JarzyUndead/PhantomZaiq/releases/latest):
-   - [**`PhantomZaiq-Setup-3.1.8.exe`**](https://github.com/JarzyUndead/PhantomZaiq/releases/download/v3.1.8/PhantomZaiq-Setup-3.1.8.exe) — установщик (WPF и NSIS, ~114 МиБ);
-   - [**`PhantomZaiq-Portable-3.1.8.zip`**](https://github.com/JarzyUndead/PhantomZaiq/releases/download/v3.1.8/PhantomZaiq-Portable-3.1.8.zip) — Portable-версия (~147 МиБ);
+   - [**`PhantomZaiq-Setup-3.1.9.exe`**](https://github.com/JarzyUndead/PhantomZaiq/releases/download/v3.1.9/PhantomZaiq-Setup-3.1.9.exe) — установщик (WPF и NSIS, ~114 МиБ);
+   - [**`PhantomZaiq-Portable-3.1.9.zip`**](https://github.com/JarzyUndead/PhantomZaiq/releases/download/v3.1.9/PhantomZaiq-Portable-3.1.9.zip) — Portable-версия (~147 МиБ);
    - файлы **`.sha256`** — контрольные суммы для проверки.
 2. Запустите установщик, подтвердите UAC, примите лицензию и выберите папку (по умолчанию `C:\Program Files\PhantomZaiq`). Portable распакуйте в отдельную папку с правами записи.
 3. Запустите **PhantomZaiq** (приложение само запросит права администратора — они нужны сетевому движку и драйверу).
@@ -341,6 +351,8 @@ SECURITY.md           Политика безопасности
 <summary><b>English summary</b></summary>
 
 **PhantomZaiq** is a fork of **Zaiq** by [JarzyUndead](https://github.com/JarzyUndead), based on the original Zaiq by Andrey Morozov (andmz). It provides automatic DPI bypass for websites and games (zapret2 v1.0.9, 25 presets, 17 profiles in the auto-tune candidate order, per-domain auto-hostlist), a hidden WinDivert driver build (`NetFltr01`), a built-in Telegram MTProto-over-WebSocket proxy ([TgWsProxy](https://github.com/Flowseal/tg-ws-proxy) v1.12.0, MIT), a Telegram / X / Instagram domain preset, SSH-based router toggle with router auto-detection, a React + TypeScript UI with seven palettes, and detailed network diagnostics.
+
+**3.1.9 highlights:** Failure classification and false-positive guards for Auto tuning, saved rule lifecycle with automatic rollback and reset/check controls in Diagnostics, TLS-validated DoH addresses with TTL-aware cache and stale dynamic DNS cleanup, eTLD+1 grouping for learned sites, 45 services / 82 targets, and an “Auto-tune Auto rules” setting.
 
 **3.1.8 highlights:** Discord voice traffic skips the WinDivert queue for RTP/RTCP and short keepalive UDP packets, voice desync bursts are limited to the first four outgoing packets, and background rule changes or restarts are postponed while a Discord UDP socket is open.
 

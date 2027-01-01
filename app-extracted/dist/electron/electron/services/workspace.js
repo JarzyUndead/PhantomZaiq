@@ -140,13 +140,20 @@ class ReleaseWatcher {
 function diagnostics(services) {
     const status = services.processManager.currentStatus();
     const logs = services.processManager.getLogs(100).entries;
+    const interfaces = Object.values(os.networkInterfaces()).filter(
+        entries => entries?.some(entry => !entry.internal)
+    );
+    const driver = status.driver ?? {};
     // Exclude messages, local paths, IP addresses, remote hosts and account names.
     return {
         version, time: new Date().toISOString(), platform: os.platform(), os: os.release(),
-        arch: os.arch(), adapters: Object.values(os.networkInterfaces()).filter(
-            entries => entries?.some(entry => !entry.internal)
-        ).length,
-        engine: status.state, driver: status.driver?.serviceState,
+        arch: os.arch(), adapters: interfaces.length,
+        engine: status.state, driver: driver.serviceState,
+        driverServices: Array.isArray(driver.services)
+            ? driver.services.map(({name, state}) => ({name, state})) : [],
+        driverConflicts: Array.isArray(driver.conflicts) ? [...driver.conflicts] : [],
+        stealthActive: driver.stealthActive === true,
+        vpnPaused: services.vpnPaused === true, networkPaused: services.networkPaused === true,
         memoryMiB: Math.round(process.memoryUsage().rss / 1048576),
         events: logs.map(({level,stream,timestamp}) => ({level,stream,timestamp}))
     };

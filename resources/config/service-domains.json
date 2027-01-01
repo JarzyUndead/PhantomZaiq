@@ -297,6 +297,67 @@
     ],
     "canva": [
       "canva.com"
+    ],
+    "ai": [
+      "chatgpt.com",
+      "openai.com",
+      "claude.ai",
+      "anthropic.com",
+      "perplexity.ai",
+      "gemini.google.com"
+    ],
+    "netflix": [
+      "netflix.com",
+      "nflxvideo.net",
+      "nflximg.net"
+    ],
+    "spotify": [
+      "spotify.com",
+      "scdn.co",
+      "spotifycdn.com"
+    ],
+    "primevideo": [
+      "primevideo.com",
+      "aiv-cdn.net",
+      "amazonvideo.com"
+    ],
+    "disneyplus": [
+      "disneyplus.com",
+      "disney-plus.net",
+      "dssott.com",
+      "bamgrid.com"
+    ],
+    "proton": [
+      "proton.me",
+      "protonmail.com",
+      "protonvpn.com",
+      "protonstatic.net"
+    ],
+    "microsoft": [
+      "microsoft.com",
+      "live.com",
+      "outlook.com",
+      "office.com",
+      "microsoftonline.com",
+      "msn.com"
+    ],
+    "icloud": [
+      "icloud.com",
+      "apple.com",
+      "mzstatic.com"
+    ],
+    "playstation": [
+      "playstation.com",
+      "sonyentertainmentnetwork.com",
+      "psn.com"
+    ],
+    "xbox": [
+      "xbox.com",
+      "xboxlive.com"
+    ],
+    "nintendo": [
+      "nintendo.com",
+      "nintendo.net"
     ]
   }
 }
